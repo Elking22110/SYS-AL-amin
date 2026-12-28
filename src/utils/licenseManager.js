@@ -6,15 +6,43 @@ const PUBLIC_VERIFICATION_KEY = 'SIS_ALAMEEN_PUBLIC_VERIFIER_KEY_2026_PROD';
 const STORAGE_KEY = 'sis_al_ameen_license_activation';
 const GRACE_PERIOD_DAYS = 30;
 
+// 🔑 مفاتيح التفعيل مدى الحياة (Lifetime Keys)
+// الصيغة: SIS-LIFE-XXXX-XXXX-CCCC-CCCC  (آخر 8 حروف = توقيع HMAC للجزء الأول)
+// يجب أن يطابق السر الموجود في scripts/generate-lifetime-keys.cjs
+const LIFETIME_KEY_SECRET = 'SIS_ALAMEEN_LIFETIME_KEY_SECRET_2026';
+const LIFETIME_KEY_REGEX = /^SIS-LIFE-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-F0-9]{4})-([A-F0-9]{4})$/;
+const LIFETIME_EXPIRATION = '9999-12-31T23:59:59.000Z';
+
 class LicenseManager {
   constructor() {
     this._machineFingerprint = null;
+    this._legacyFingerprint = null;
   }
 
   // 1. توليد بصمة الجهاز المستقرة (Stable Machine Fingerprint)
+  // لا تعتمد على userAgent أو دقة الشاشة حتى لا تتغير مع تحديث البرنامج أو توصيل شاشة أخرى
   getMachineFingerprint() {
     if (this._machineFingerprint) return this._machineFingerprint;
 
+    let baseInfo = '';
+    if (typeof window !== 'undefined' && window.navigator) {
+      baseInfo = [
+        navigator.platform || '',
+        navigator.hardwareConcurrency || 4,
+        navigator.deviceMemory || 0
+      ].join('|');
+    } else {
+      baseInfo = 'ELECTRON_NODE_DESKTOP_ENV_SIS_ALAMEEN';
+    }
+
+    const hash = CryptoJS.SHA256(baseInfo + '_STABLE_MACHINE_SALT_V2').toString(CryptoJS.enc.Hex).substring(0, 24).toUpperCase();
+    this._machineFingerprint = `SIS-HW-${hash}`;
+    return this._machineFingerprint;
+  }
+
+  // البصمة القديمة (للترحيل التلقائي للتفعيلات السابقة بدون طلب الكود مرة أخرى)
+  _getLegacyFingerprint() {
+    if (this._legacyFingerprint) return this._legacyFingerprint;
     let baseInfo = '';
     if (typeof window !== 'undefined' && window.navigator) {
       baseInfo = [
@@ -27,10 +55,19 @@ class LicenseManager {
     } else {
       baseInfo = 'ELECTRON_NODE_DESKTOP_ENV_SIS_ALAMEEN';
     }
-
     const hash = CryptoJS.SHA256(baseInfo + '_MACHINE_SALT_2026').toString(CryptoJS.enc.Hex).substring(0, 24).toUpperCase();
-    this._machineFingerprint = `SIS-HW-${hash}`;
-    return this._machineFingerprint;
+    this._legacyFingerprint = `SIS-HW-${hash}`;
+    return this._legacyFingerprint;
+  }
+
+  // التحقق من أن الكود هو كود مدى الحياة صحيح (توقيعه سليم)
+  isValidLifetimeKey(licenseKey) {
+    const key = (licenseKey || '').trim().toUpperCase();
+    const m = key.match(LIFETIME_KEY_REGEX);
+    if (!m) return false;
+    const body = `SIS-LIFE-${m[1]}-${m[2]}`;
+    const expected = CryptoJS.HmacSHA256(body, LIFETIME_KEY_SECRET).toString(CryptoJS.enc.Hex).substring(0, 8).toUpperCase();
+    return expected === `${m[3]}${m[4]}`;
   }
 
   // 2. التحقق من التوقيع التشفيري باستخدام المفتاح المعلن (Public Verification Key)
@@ -54,17 +91,26 @@ class LicenseManager {
       return { success: false, message: 'رقم الترخيص غير صحيح' };
     }
 
+    const isLifetimeFormat = key.startsWith('SIS-LIFE-');
+    const isLifetime = isLifetimeFormat && this.isValidLifetimeKey(key);
+    if (isLifetimeFormat && !isLifetime) {
+      return { success: false, message: 'كود التفعيل مدى الحياة غير صحيح. تأكد من كتابته بشكل سليم.' };
+    }
+
     const currentFingerprint = this.getMachineFingerprint();
     const now = new Date();
     const issueDate = now.toISOString();
     
-    // تاريخ الانتهاء (سنة من تاريخ التفعيل)
-    const expDate = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
+    // تاريخ الانتهاء: مدى الحياة للأكواد الدائمة، أو سنة من تاريخ التفعيل
+    const expDate = isLifetime
+      ? LIFETIME_EXPIRATION
+      : new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
     const payload = {
       license_id: key,
       customer_name: customerName,
       product_name: 'SIS AL AMEEN POS SYSTEM',
+      license_type: isLifetime ? 'LIFETIME' : 'ANNUAL',
       device_binding: currentFingerprint,
       issue_date: issueDate,
       expiration_date: expDate,
@@ -78,7 +124,9 @@ class LicenseManager {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       return {
         success: true,
-        message: 'تم تفعيل الترخيص بنجاح وربطه بهذا الجهاز!',
+        message: isLifetime
+          ? 'تم تفعيل النظام مدى الحياة على هذا الجهاز بنجاح!'
+          : 'تم تفعيل الترخيص بنجاح وربطه بهذا الجهاز!',
         license: payload
       };
     } catch (err) {
@@ -109,6 +157,10 @@ class LicenseManager {
 
       // ب) التحقق من ربط الجهاز (Device Binding Check)
       const currentFingerprint = this.getMachineFingerprint();
+      if (payload.device_binding !== currentFingerprint && payload.device_binding === this._getLegacyFingerprint()) {
+        // ترحيل تلقائي من البصمة القديمة لنفس الجهاز إلى البصمة المستقرة الجديدة
+        payload.device_binding = currentFingerprint;
+      }
       if (payload.device_binding !== currentFingerprint) {
         return {
           isActivated: false,

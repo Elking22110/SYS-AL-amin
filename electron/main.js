@@ -1,6 +1,21 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
+const { spawn } = require('child_process');
 const isDev = process.env.NODE_ENV === 'development';
+
+// ─── نسخ ملف إلى حافظة ويندوز بنظام FileDropList (CF_HDROP) ───
+function copyFileToWindowsClipboard(filePath) {
+  const fs = require('fs');
+  if (!filePath || !fs.existsSync(filePath)) return;
+  try {
+    const psScript = `Set-Clipboard -LiteralPath '${filePath.replace(/'/g, "''")}'`;
+    const b64 = Buffer.from(psScript, 'utf16le').toString('base64');
+    const child = spawn('powershell.exe', ['-NoProfile', '-EncodedCommand', b64], { windowsHide: true });
+    child.on('error', (err) => console.warn('[ELECTRON] Failed to copy file to clipboard:', err?.message));
+  } catch (err) {
+    console.warn('[ELECTRON] Error executing Set-Clipboard:', err?.message);
+  }
+}
 
 // إعدادات النافذة الرئيسية
 let mainWindow;
@@ -60,7 +75,9 @@ function createMainWindow() {
 
   // منع التنقل إلى روابط خارجية
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    shell.openExternal(url).catch((err) => {
+      console.warn('[ELECTRON] Failed to open external URL:', url, err);
+    });
     return { action: 'deny' };
   });
 
@@ -304,11 +321,154 @@ ipcMain.handle('restore-data', async (event) => {
   }
 });
 
+// حفظ نسخة احتياطية أسبوعية تلقائياً على قرص الجهاز في مجلد Documents
+ipcMain.handle('save-weekly-backup-file', async (event, data) => {
+  try {
+    const fs = require('fs');
+    const documentsDir = app.getPath('documents');
+    const backupDir = path.join(documentsDir, 'SIS_AL_AMEEN_Backups');
+    if (!fs.existsSync(backupDir)) {
+      fs.mkdirSync(backupDir, { recursive: true });
+    }
+
+    const dateStr = new Date().toISOString().split('T')[0];
+    const fileName = `نسخة_احتياطية_أسبوعية_${dateStr}.json`;
+    const filePath = path.join(backupDir, fileName);
+
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    console.log(`[ELECTRON] تم حفظ النسخة الاحتياطية الأسبوعية: ${filePath}`);
+
+    // تنظيف النسخ القديمة جداً والاحتفاظ بآخر 8 نسخ أسبوعية
+    try {
+      const files = fs.readdirSync(backupDir)
+        .filter(f => f.startsWith('نسخة_احتياطية_أسبوعية_') && f.endsWith('.json'))
+        .map(f => ({ name: f, path: path.join(backupDir, f), time: fs.statSync(path.join(backupDir, f)).mtime.getTime() }))
+        .sort((a, b) => b.time - a.time);
+
+      if (files.length > 8) {
+        files.slice(8).forEach(oldFile => {
+          try { fs.unlinkSync(oldFile.path); } catch (_) {}
+        });
+      }
+    } catch (_) {}
+
+    return { success: true, filePath, fileName };
+  } catch (err) {
+    console.error('[ELECTRON] فشل حفظ النسخة الاحتياطية الأسبوعية:', err);
+    return { success: false, error: err.message };
+  }
+});
+
+// توليد ملف PDF للفاتورة وحفظه في مجلد التنزيلات وإظهاره في مستكشف ويندوز ونسخه للحافظة
+ipcMain.handle('generate-invoice-pdf', async (event, { html, invoiceId, customerName }) => {
+  let pdfWin = null;
+  try {
+    pdfWin = new BrowserWindow({
+      show: false,
+      width: 800,
+      height: 1200,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true
+      }
+    });
+
+    await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await new Promise(resolve => setTimeout(resolve, 600));
+
+    const pdfBuffer = await pdfWin.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+      margins: {
+        top: 0.15,
+        bottom: 0.15,
+        left: 0.2,
+        right: 0.2
+      }
+    });
+
+    pdfWin.destroy();
+    pdfWin = null;
+
+    const fs = require('fs');
+    const downloadsPath = app.getPath('downloads');
+    const cleanCustomer = (customerName || '').replace(/[^\w\u0600-\u06FF\s-]/g, '').trim();
+    const safeCustomer = cleanCustomer ? `_${cleanCustomer.replace(/\s+/g, '_')}` : '';
+    const fileName = `فاتورة_${invoiceId}${safeCustomer}.pdf`;
+    const filePath = path.join(downloadsPath, fileName);
+
+    fs.writeFileSync(filePath, pdfBuffer);
+
+    // نسخ ملف الـ PDF كملف في حافظة ويندوز ليتم لصقه بـ (Ctrl + V) في واتساب فوراً
+    copyFileToWindowsClipboard(filePath);
+
+    try {
+      shell.showItemInFolder(filePath);
+    } catch (_) {}
+
+    return {
+      success: true,
+      filePath,
+      fileName
+    };
+  } catch (error) {
+    if (pdfWin) {
+      try { pdfWin.destroy(); } catch (_) {}
+    }
+    console.error('[ELECTRON] Failed to generate PDF:', error);
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
+// فتح تطبيق واتساب لاختيار المحادثة أو إرسال الفاتورة للعميل
+ipcMain.handle('open-whatsapp', async (event, { phone, text, filePath } = {}) => {
+  if (filePath) {
+    copyFileToWindowsClipboard(filePath);
+  }
+
+  const cleanPhone = phone ? String(phone).replace(/[^\d+]/g, '') : '';
+  const encodedText = text ? encodeURIComponent(text) : '';
+
+  const params = [];
+  if (cleanPhone) params.push(`phone=${cleanPhone}`);
+  if (encodedText) params.push(`text=${encodedText}`);
+  const queryString = params.length > 0 ? `?${params.join('&')}` : '';
+
+  const desktopUrl = params.length > 0 ? `whatsapp://send${queryString}` : `whatsapp://`;
+  const webUrl = params.length > 0 ? `https://web.whatsapp.com/send${queryString}` : `https://web.whatsapp.com/`;
+
+  try {
+    await shell.openExternal(desktopUrl);
+    return { success: true, method: 'desktop' };
+  } catch (desktopErr) {
+    console.warn('[ELECTRON] Desktop WhatsApp unavailable, trying WhatsApp Web:', desktopErr?.message);
+    try {
+      await shell.openExternal(webUrl);
+      return { 
+        success: true, 
+        method: 'web', 
+        fallbackMessage: 'تطبيق واتساب لسطح المكتب غير مثبت، تم فتح واتساب ويب في المتصفح.' 
+      };
+    } catch (webErr) {
+      console.error('[ELECTRON] Failed to open WhatsApp Web:', webErr?.message);
+      return { 
+        success: false, 
+        error: 'تعذر فتح تطبيق واتساب على هذا الجهاز.' 
+      };
+    }
+  }
+});
+
 // منع إنشاء نوافذ جديدة
 app.on('web-contents-created', (event, contents) => {
   contents.on('new-window', (event, navigationUrl) => {
     event.preventDefault();
-    shell.openExternal(navigationUrl);
+    shell.openExternal(navigationUrl).catch((err) => {
+      console.warn('[ELECTRON] Failed to open external URL:', navigationUrl, err);
+    });
   });
 });
 

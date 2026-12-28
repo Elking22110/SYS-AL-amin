@@ -11,12 +11,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showOpenDialog: (options) => ipcRenderer.invoke('show-open-dialog', options),
   showMessageBox: (options) => ipcRenderer.invoke('show-message-box', options),
 
-  // الطباعة
+  // إعادة تركيز الكتابة للنافذة بعد حوارات confirm/prompt
+  refocusWindow: () => ipcRenderer.invoke('refocus-window'),
+
+  // الطباعة وتوليد PDF
   printInvoice: (data) => ipcRenderer.invoke('print-invoice', data),
+  generateInvoicePdf: (data) => ipcRenderer.invoke('generate-invoice-pdf', data),
+  openWhatsApp: (data) => ipcRenderer.invoke('open-whatsapp', data),
 
   // النسخ الاحتياطي
   backupData: (data) => ipcRenderer.invoke('backup-data', data),
   restoreData: () => ipcRenderer.invoke('restore-data'),
+  saveWeeklyBackupFile: (data) => ipcRenderer.invoke('save-weekly-backup-file', data),
 
   // أحداث القائمة
   onMenuNew: (callback) => ipcRenderer.on('menu-new', callback),

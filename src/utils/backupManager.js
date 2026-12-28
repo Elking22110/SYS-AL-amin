@@ -7,7 +7,7 @@ class BackupManager {
   constructor() {
     this.backupInterval = null;
     this.autoBackupEnabled = true;
-    this.backupFrequency = 30 * 60 * 1000; // 30 دقيقة
+    this.backupFrequency = 7 * 24 * 60 * 60 * 1000; // 7 أيام (أسبوعياً)
     this.maxBackups = 10; // أقصى عدد نسخ احتياطية
     this.isBackingUp = false;
   }
@@ -18,17 +18,47 @@ class BackupManager {
       // تحميل إعدادات النسخ الاحتياطية
       await this.loadSettings();
       
-      // بدء النسخ الاحتياطية التلقائية
+      // بدء النسخ الاحتياطية التلقائية الأسبوعية
       if (this.autoBackupEnabled) {
+        await this.checkWeeklyBackup();
         this.startAutoBackup();
       }
 
       // تنظيف النسخ القديمة
       await this.cleanupOldBackups();
 
-      console.log('تم تهيئة نظام النسخ الاحتياطية بنجاح');
+      console.log('تم تهيئة نظام النسخ الاحتياطية الأسبوعية بنجاح');
     } catch (error) {
       console.error('خطأ في تهيئة نظام النسخ الاحتياطية:', error);
+    }
+  }
+
+  // فحص موعد النسخ الاحتياطي الأسبوعي وتنفيذه تلقائياً
+  async checkWeeklyBackup() {
+    try {
+      if (!this.autoBackupEnabled || this.isBackingUp) return false;
+
+      const DEFAULT_WEEK_MS = 7 * 24 * 60 * 60 * 1000; // 7 أيام
+      const MIN_INTERVAL_MS = 60 * 60 * 1000; // أقل قيمة مقبولة ساعة (قيم قديمة بالدقائق مثل 30 تُعامل كغير صالحة)
+      const rawFreq = Number(this.backupFrequency);
+      const intervalMs = Number.isFinite(rawFreq) && rawFreq >= MIN_INTERVAL_MS ? rawFreq : DEFAULT_WEEK_MS;
+      let lastTime = 0;
+      try {
+        const stored = localStorage.getItem('last_weekly_backup_timestamp');
+        if (stored) lastTime = Number(stored);
+      } catch (_) {}
+
+      const now = Date.now();
+      // إذا مرّت المدة المحددة في الإعدادات أو لم يتم عمل نسخة احتياطية من قبل
+      if (!lastTime || (now - lastTime) >= intervalMs) {
+        console.log('⏰ حان موعد النسخ الاحتياطي التلقائي، جاري إنشاء النسخة...');
+        await this.createAutoBackup('weekly');
+        return true;
+      }
+      return false;
+    } catch (err) {
+      console.warn('خطأ أثناء فحص النسخ الاحتياطي الأسبوعي:', err);
+      return false;
     }
   }
 
@@ -37,8 +67,9 @@ class BackupManager {
     try {
       const settings = await databaseManager.get('settings', 'backup_settings');
       if (settings) {
-        this.autoBackupEnabled = settings.autoBackupEnabled || true;
-        this.backupFrequency = settings.backupFrequency || 30 * 60 * 1000;
+        this.autoBackupEnabled = settings.autoBackupEnabled !== false;
+        const savedFreq = Number(settings.backupFrequency);
+        this.backupFrequency = Number.isFinite(savedFreq) && savedFreq >= 60 * 60 * 1000 ? savedFreq : 7 * 24 * 60 * 60 * 1000;
         this.maxBackups = settings.maxBackups || 10;
       }
     } catch (error) {
@@ -63,19 +94,20 @@ class BackupManager {
     }
   }
 
-  // بدء النسخ الاحتياطية التلقائية
+  // بدء النسخ الاحتياطية التلقائية الأسبوعية
   startAutoBackup() {
     if (this.backupInterval) {
       clearInterval(this.backupInterval);
     }
 
+    // فحص دوري كل ساعة للتأكد من مرور أسبوع
     this.backupInterval = setInterval(async () => {
       if (!this.isBackingUp) {
-        await this.createAutoBackup();
+        await this.checkWeeklyBackup();
       }
-    }, this.backupFrequency);
+    }, 60 * 60 * 1000);
 
-    console.log('تم بدء النسخ الاحتياطية التلقائية');
+    console.log('تم بدء جدولة النسخ الاحتياطي الأسبوعي التلقائي');
   }
 
   // إيقاف النسخ الاحتياطية التلقائية
@@ -87,30 +119,45 @@ class BackupManager {
     console.log('تم إيقاف النسخ الاحتياطية التلقائية');
   }
 
-  // إنشاء نسخة احتياطية تلقائية
-  async createAutoBackup() {
+  // إنشاء نسخة احتياطية تلقائية (أسبوعية)
+  async createAutoBackup(type = 'weekly') {
+    if (this.isBackingUp) return null;
     try {
       this.isBackingUp = true;
       
-      const backup = await databaseManager.createBackup('auto');
+      await databaseManager.init();
+      const backup = await databaseManager.createBackup(type);
       
-      // تشفير النسخة الاحتياطية
+      // تشفير النسخة الاحتياطية وحفظها في IndexedDB
       const encryptedBackup = encryptionManager.encryptObject(backup);
-      
-      // حفظ النسخة المشفرة
       await databaseManager.update('backups', {
         ...backup,
         encrypted: true,
         encryptedData: encryptedBackup
       });
 
-      console.log('تم إنشاء نسخة احتياطية تلقائية:', backup.id);
+      // حفظ نسخة حقيقية على القرص في مجلد Documents داخل نظام Electron
+      if (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.saveWeeklyBackupFile === 'function') {
+        try {
+          await window.electronAPI.saveWeeklyBackupFile(backup);
+        } catch (fileErr) {
+          console.warn('تعذر حفظ ملف النسخة الأسبوعية على القرص:', fileErr);
+        }
+      }
+
+      try {
+        localStorage.setItem('last_weekly_backup_timestamp', String(Date.now()));
+      } catch (_) {}
+
+      console.log('✅ تم إنشاء النسخة الاحتياطية الأسبوعية التلقائية بنجاح:', backup.id);
       
       // تنظيف النسخ القديمة
       await this.cleanupOldBackups();
+      return backup;
       
     } catch (error) {
       console.error('خطأ في إنشاء النسخة الاحتياطية التلقائية:', error);
+      return null;
     } finally {
       this.isBackingUp = false;
     }
@@ -163,11 +210,17 @@ class BackupManager {
       // فك تشفير النسخة الاحتياطية إذا كانت مشفرة
       if (backup.encrypted && backup.encryptedData) {
         try {
-          backupData = encryptionManager.decryptObject(backup.encryptedData);
+          const decrypted = encryptionManager.decryptObject(backup.encryptedData);
+          backupData = (decrypted && decrypted.data) ? decrypted.data : (decrypted || backup.data);
         } catch (decryptError) {
           console.error('خطأ في فك تشفير النسخة الاحتياطية:', decryptError);
-          throw new Error('فشل في فك تشفير النسخة الاحتياطية');
+          backupData = backup.data;
         }
+      }
+
+      // فك التغليف إذا كانت البيانات داخل كائن data
+      if (backupData && backupData.data && typeof backupData.data === 'object' && !Array.isArray(backupData.data)) {
+        backupData = backupData.data;
       }
 
       // التحقق من صحة بيانات النسخة الاحتياطية
@@ -175,10 +228,10 @@ class BackupManager {
         throw new Error('بيانات النسخة الاحتياطية غير صحيحة');
       }
 
-      // استعادة البيانات
+      // استعادة البيانات الشاملة
       await databaseManager.importData(backupData);
       
-      console.log('تم استعادة النسخة الاحتياطية:', backupId);
+      console.log('✅ تم استعادة النسخة الاحتياطية بنجاح:', backupId);
       return true;
       
     } catch (error) {
@@ -187,7 +240,7 @@ class BackupManager {
     }
   }
 
-  // تصدير نسخة احتياطية
+  // تصدير نسخة احتياطية كاملة قابلة للاستعادة على أي جهاز
   async exportBackup(backupId) {
     try {
       const backup = await databaseManager.get('backups', backupId);
@@ -199,11 +252,33 @@ class BackupManager {
       
       // فك تشفير النسخة الاحتياطية إذا كانت مشفرة
       if (backup.encrypted && backup.encryptedData) {
-        backupData = encryptionManager.decryptObject(backup.encryptedData);
+        try {
+          const decrypted = encryptionManager.decryptObject(backup.encryptedData);
+          backupData = (decrypted && decrypted.data) ? decrypted.data : (decrypted || backup.data);
+        } catch (_) {
+          backupData = backup.data;
+        }
       }
 
-      // إنشاء ملف JSON
-      const jsonData = JSON.stringify(backupData, null, 2);
+      // فك التغليف لضمان تصدير هيكل بيانات نظيف
+      if (backupData && backupData.data && typeof backupData.data === 'object' && !Array.isArray(backupData.data)) {
+        backupData = backupData.data;
+      }
+
+      const exportPayload = {
+        metadata: {
+          backupId,
+          exportDate: getCurrentDate(),
+          version: '2.0',
+          system: 'SIS AL AMEEN POS',
+          totalProducts: (backupData.products || backupData.localStorage?.products || []).length,
+          totalCategories: (backupData.categories || backupData.localStorage?.productCategories || []).length
+        },
+        ...backupData
+      };
+
+      // إنشاء ملف JSON نظيف
+      const jsonData = JSON.stringify(exportPayload, null, 2);
       const blob = new Blob([jsonData], { type: 'application/json' });
       
       // تحميل الملف
@@ -216,7 +291,7 @@ class BackupManager {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      console.log('تم تصدير النسخة الاحتياطية:', backupId);
+      console.log('✅ تم تصدير النسخة الاحتياطية الشاملة:', backupId);
       return true;
       
     } catch (error) {
@@ -276,27 +351,37 @@ class BackupManager {
   async importBackup(file) {
     try {
       const text = await file.text();
-      const backupData = JSON.parse(text);
+      const importedJson = JSON.parse(text);
       
-      // إنشاء نسخة احتياطية جديدة
+      // إذا كان الملف المصدر مغلفاً بـ { id, type, date, data } نستخرج البيانات الصافية
+      const actualData = (importedJson && importedJson.data && typeof importedJson.data === 'object' && !Array.isArray(importedJson.data))
+        ? importedJson.data
+        : importedJson;
+
       const backup = {
         id: `imported_${Date.now()}`,
         type: 'imported',
         date: getCurrentDate(),
-        data: backupData
+        metadata: {
+          totalProducts: (actualData.products || actualData.localStorage?.products || []).length,
+          totalCategories: (actualData.categories || actualData.localStorage?.productCategories || []).length,
+          version: '2.0',
+          system: 'SIS AL AMEEN POS'
+        },
+        data: actualData
       };
 
       // تشفير النسخة الاحتياطية
       const encryptedBackup = encryptionManager.encryptObject(backup);
       
-      // حفظ النسخة المشفرة
+      // حفظ النسخة المشفرة في جدول backups
       await databaseManager.add('backups', {
         ...backup,
         encrypted: true,
         encryptedData: encryptedBackup
       });
 
-      console.log('تم استيراد النسخة الاحتياطية:', backup.id);
+      console.log('✅ تم استيراد النسخة الاحتياطية بنجاح:', backup.id);
       return backup;
       
     } catch (error) {
@@ -410,21 +495,35 @@ class BackupManager {
       let backupData = backup.data;
       if (backup.encrypted && backup.encryptedData) {
         try {
-          backupData = encryptionManager.decryptObject(backup.encryptedData);
+          const decrypted = encryptionManager.decryptObject(backup.encryptedData);
+          backupData = (decrypted && decrypted.data) ? decrypted.data : (decrypted || backup.data);
         } catch (error) {
           return { valid: false, error: 'خطأ في فك تشفير النسخة الاحتياطية' };
         }
       }
 
-      // التحقق من وجود البيانات الأساسية
-      const requiredStores = ['products', 'categories', 'customers', 'sales'];
-      for (const store of requiredStores) {
-        if (!backupData[store] || !Array.isArray(backupData[store])) {
-          return { valid: false, error: `البيانات المطلوبة غير موجودة: ${store}` };
-        }
+      if (backupData && backupData.data && typeof backupData.data === 'object' && !Array.isArray(backupData.data)) {
+        backupData = backupData.data;
       }
 
-      return { valid: true, data: backupData };
+      // التحقق من وجود المنتجات والتصنيفات والعملاء والمبيعات
+      const hasProducts = (Array.isArray(backupData?.products) && backupData.products.length > 0) ||
+        (Array.isArray(backupData?.localStorage?.products) && backupData.localStorage.products.length > 0);
+      const hasCategories = (Array.isArray(backupData?.categories) && backupData.categories.length > 0) ||
+        (Array.isArray(backupData?.localStorage?.productCategories) && backupData.localStorage.productCategories.length > 0);
+      const hasCustomers = (Array.isArray(backupData?.customers) && backupData.customers.length > 0) ||
+        (Array.isArray(backupData?.localStorage?.customers) && backupData.localStorage.customers.length > 0);
+      const hasSales = (Array.isArray(backupData?.sales) && backupData.sales.length > 0) ||
+        (Array.isArray(backupData?.localStorage?.sales) && backupData.localStorage.sales.length > 0);
+
+      return { 
+        valid: true, 
+        data: backupData,
+        hasProducts,
+        hasCategories,
+        hasCustomers,
+        hasSales
+      };
     } catch (error) {
       console.error('خطأ في التحقق من صحة النسخة الاحتياطية:', error);
       return { valid: false, error: 'خطأ في التحقق من النسخة الاحتياطية' };

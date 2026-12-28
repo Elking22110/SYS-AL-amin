@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { ShoppingCart, Trash2, Plus, Minus, X, Tag, Percent } from 'lucide-react';
 import { useNotifications } from '../NotificationSystem';
 import soundManager from '../../utils/soundManager.js';
@@ -6,6 +7,8 @@ import errorHandler from '../../utils/errorHandler.js';
 import safeMath from '../../utils/safeMath.js';
 import { invoiceEngine } from '../../utils/invoice/index.js';
 import { formatMoney, formatQuantity, formatPercentage } from '../../utils/formatters.js';
+import { calculateCustomerTotalAccurateDebt, cleanPhone } from '../../utils/customerUtils.js';
+import { normalizeArabicDigits, parseSafeFloat } from '../../utils/keyboardUtils.js';
 
 const CartManager = ({
   cart,
@@ -26,7 +29,9 @@ const CartManager = ({
   customerInfo,
   setCustomerInfo,
   onOpenDiscountModal,
-  onOpenTaxModal
+  onOpenTaxModal,
+  isReturnMode = false,
+  setIsReturnMode = () => {}
 }) => {
   const { notifySuccess, notifyError } = useNotifications();
   const [editingQty, setEditingQty] = useState({});
@@ -111,21 +116,56 @@ const CartManager = ({
     }
   }, []);
 
-  // حذف منتج
+  // حذف منتج (الصوت يُشغَّل داخل POSMain.removeFromCart لمنع تكراره مرتين)
   const removeFromCart = useCallback((id) => {
-    soundManager.play('removeProduct');
     onRemoveFromCart(id);
   }, [onRemoveFromCart]);
 
   // مسح السلة
+  // ملاحظة: لا نستخدم window.confirm لأنه في Electron يفقد النافذة تركيز الكتابة بعد إغلاقه
+  // فتصبح كل الخانات غير قابلة للكتابة — نستخدم نافذة تأكيد داخلية بدلاً منه
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+
   const clearCart = useCallback(() => {
     if (cart.length === 0) return;
-    if (window.confirm('هل تريد مسح السلة بالكامل؟')) {
-      soundManager.play('delete');
-      setCart([]);
-      notifySuccess('تم مسح السلة', 'تم حذف جميع المنتجات من السلة');
+    setShowClearConfirm(true);
+  }, [cart.length]);
+
+  const confirmClearCart = useCallback(() => {
+    setShowClearConfirm(false);
+    soundManager.play('delete');
+    setEditingQty({});
+    setEditingPrice({});
+    setEditingDiscount({});
+    setCart([]);
+    notifySuccess('تم مسح السلة', 'تم حذف جميع المنتجات من السلة');
+  }, [setCart, notifySuccess]);
+
+  // تنظيف المسودات المؤقتة للكمية/السعر/الخصم عند إفراغ السلة (مثل بعد إتمام البيع)
+  React.useEffect(() => {
+    if (cart.length === 0) {
+      setEditingQty({});
+      setEditingPrice({});
+      setEditingDiscount({});
     }
-  }, [cart.length, setCart, notifySuccess]);
+  }, [cart.length]);
+
+  // إغلاق نافذة تأكيد مسح السلة بزر Esc ومنع اختصارات نقطة البيع أثناء فتحها
+  React.useEffect(() => {
+    if (!showClearConfirm) return;
+    const onModalKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setShowClearConfirm(false);
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener('keydown', onModalKeyDown, true);
+    return () => window.removeEventListener('keydown', onModalKeyDown, true);
+  }, [showClearConfirm]);
 
   // التمرير التلقائي لأسفل السلة عند إضافة منتج جديد
   React.useEffect(() => {
@@ -144,71 +184,190 @@ const CartManager = ({
     notifySuccess('تم إزالة الخصم', 'تم إزالة الخصم من الفاتورة');
   }, [setDiscounts, notifySuccess]);
 
-  // إزالة الضريبة
+  // إزالة الضريبة (مع الحفاظ على بنية vat و name لإعادة الفتح بدون أخطاء)
   const removeTax = useCallback(() => {
-    setTaxes({ enabled: false, percentage: 0, amount: 0, name: '' });
+    setTaxes(prev => ({ ...prev, enabled: false }));
     notifySuccess('تم إزالة الضريبة', 'تم إزالة الضريبة من الفاتورة');
   }, [setTaxes, notifySuccess]);
 
-  // البحث في العملاء
+  // البحث في العملاء وتحديث بيانات العميل بدقة تامة
   const handleCustomerSearch = useCallback((value, field) => {
-    let updatedInfo = { ...customerInfo, [field]: value };
-    if (!value.trim()) {
-      delete updatedInfo.type;
-      delete updatedInfo.debt;
+    // توحيد الأرقام المكتوبة وحذف الرموز وعلامات التنصيص نهائياً إذا كان الحقل هاتف
+    const cleanVal = field === 'phone' 
+      ? normalizeArabicDigits(value).replace(/[^\d+]/g, '') 
+      : value;
+
+    let updatedInfo = {
+      ...(customerInfo || {}),
+      [field]: cleanVal
+    };
+
+    const normPhone = cleanPhone(field === 'phone' ? cleanVal : (updatedInfo.phone || ''));
+    const trimmedName = (field === 'name' ? cleanVal : (updatedInfo.name || '')).trim().toLowerCase();
+
+    // فحص ما إذا كان المدخل يطابق تماماً عميلاً مسجلاً لجلب مديونيته الحية
+    // شرط المطابقة التلقائية الصارمة:
+    // - للهاتف: يجب كتابة رقم هاتف مكتمل لا يقل عن 8 أرقام (حتى لا يتم اختيار أي عميل بمجرد كتابة 0 أو 01)
+    // - للاسم: يجب كتابة اسم مكتمل لا يقل عن 3 أحرف
+    try {
+      const savedCustomers = JSON.parse(localStorage.getItem('customers') || '[]');
+      const allSales = JSON.parse(localStorage.getItem('sales') || '[]');
+
+      let exactMatch = null;
+      if (field === 'phone' && normPhone.length >= 8) {
+        exactMatch = savedCustomers.find(c => cleanPhone(c.phone) === normPhone);
+      } else if (field === 'name' && trimmedName.length >= 3) {
+        exactMatch = savedCustomers.find(c => c.name && c.name.trim().toLowerCase() === trimmedName);
+      }
+
+      if (exactMatch) {
+        const liveDebt = calculateCustomerTotalAccurateDebt(exactMatch, allSales);
+        updatedInfo = {
+          ...updatedInfo,
+          id: exactMatch.id,
+          name: exactMatch.name,
+          phone: exactMatch.phone || updatedInfo.phone,
+          type: exactMatch.type || 'عميل عادي',
+          debt: liveDebt > 0 ? liveDebt : Number(exactMatch.debt || 0)
+        };
+      } else {
+        // عند تغيير أو مسح الحقل دون وجود تطابق تام، نفصل المعرف القديم لتجنب ربط الفاتورة بعميل خاطئ
+        delete updatedInfo.id;
+        delete updatedInfo.debt;
+        delete updatedInfo.type;
+      }
+    } catch (_) {}
+
+    // تفريغ الكائن إذا كان الحقلان فارغين
+    if (!updatedInfo.name?.trim() && !updatedInfo.phone?.trim()) {
+      updatedInfo = { name: '', phone: '' };
     }
+
     setCustomerInfo(updatedInfo);
-    if (value.trim().length > 0) {
-      try {
-        const savedCustomers = JSON.parse(localStorage.getItem('customers') || '[]');
-        const matches = savedCustomers.filter(c =>
-          c.name.toLowerCase().includes(value.toLowerCase()) ||
-          c.phone.includes(value)
-        ).slice(0, 5);
-        setCustomerSuggestions(matches);
-        setShowSuggestions(matches.length > 0);
-      } catch (err) { console.error(err); }
-    } else {
+
+    // قائمة اقتراحات العملاء (تظهر فقط عند كتابة جزء ذي دلالة):
+    // - للهاتف: لا نظهر اقتراحات إلا بعد كتابة 3 أرقام على الأقل (لتفادي إظهار كل العملاء عند كتابة 0)
+    // - للاسم: لا نظهر اقتراحات إلا بعد كتابة حرفين على الأقل
+    try {
+      const savedCustomers = JSON.parse(localStorage.getItem('customers') || '[]');
+      const allSales = JSON.parse(localStorage.getItem('sales') || '[]');
+      let matches = [];
+
+      if (field === 'phone' && normPhone.length >= 3) {
+        matches = savedCustomers.filter(c => {
+          const cp = cleanPhone(c.phone);
+          return cp && cp.includes(normPhone);
+        });
+      } else if (field === 'name' && trimmedName.length >= 2) {
+        matches = savedCustomers.filter(c => {
+          return c.name && c.name.trim().toLowerCase().includes(trimmedName);
+        });
+      }
+
+      if (matches.length > 0) {
+        const enriched = matches.slice(0, 5).map(c => {
+          const liveDebt = calculateCustomerTotalAccurateDebt(c, allSales);
+          return {
+            ...c,
+            debt: liveDebt > 0 ? liveDebt : Number(c.debt || 0)
+          };
+        });
+        setCustomerSuggestions(enriched);
+        setShowSuggestions(true);
+      } else {
+        setCustomerSuggestions([]);
+        setShowSuggestions(false);
+      }
+    } catch (err) {
+      console.error(err);
       setCustomerSuggestions([]);
       setShowSuggestions(false);
     }
   }, [customerInfo, setCustomerInfo]);
 
-  // اختيار عميل
+  // اختيار عميل من القائمة
   const selectCustomer = useCallback((customer) => {
-    setCustomerInfo({
-      ...customerInfo,
-      id: customer.id,
-      name: customer.name,
-      phone: customer.phone,
-      type: customer.type || 'عميل عادي',
-      debt: customer.debt || 0
-    });
+    try {
+      const allSales = JSON.parse(localStorage.getItem('sales') || '[]');
+      const liveDebt = calculateCustomerTotalAccurateDebt(customer, allSales);
+      setCustomerInfo({
+        id: customer.id,
+        name: customer.name || '',
+        phone: customer.phone || '',
+        type: customer.type || 'عميل عادي',
+        debt: liveDebt > 0 ? liveDebt : Number(customer.debt || 0)
+      });
+    } catch (_) {
+      setCustomerInfo({
+        id: customer.id,
+        name: customer.name || '',
+        phone: customer.phone || '',
+        type: customer.type || 'عميل عادي',
+        debt: customer.debt || 0
+      });
+    }
+    setCustomerSuggestions([]);
     setShowSuggestions(false);
-  }, [customerInfo, setCustomerInfo]);
+  }, [setCustomerInfo]);
 
   return (
     <div className="w-full bg-white border border-slate-200 rounded-2xl shadow-lg pb-4">
 
-      {/* ── Header ── */}
-      <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-gradient-to-l from-blue-50 to-white">
-        <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-          <ShoppingCart className="h-5 w-5 text-blue-500" />
-          سلة المشتريات
-          {cart.length > 0 && (
-            <span className="bg-blue-500 text-white text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center">
-              {cart.length}
-            </span>
-          )}
-        </h2>
-        {cart.length > 0 && (
-          <button
-            onClick={clearCart}
-            className="text-red-400 hover:text-red-500 hover:bg-red-50 transition-all p-1.5 rounded-lg"
-            title="مسح السلة"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+      {/* ── Header & Mode Switcher ── */}
+      <div className={`px-4 py-3 border-b transition-colors flex flex-col gap-2 ${
+        isReturnMode 
+          ? 'bg-gradient-to-l from-orange-100/90 via-amber-50 to-white border-orange-200' 
+          : 'bg-gradient-to-l from-blue-50 to-white border-slate-100'
+      }`}>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl border border-slate-200">
+            <button
+              onClick={() => setIsReturnMode(false)}
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                !isReturnMode 
+                  ? 'bg-blue-600 text-white shadow-sm' 
+                  : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              🛒 بيع جديد
+            </button>
+            <button
+              onClick={() => setIsReturnMode(true)}
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                isReturnMode 
+                  ? 'bg-orange-600 text-white shadow-sm' 
+                  : 'text-slate-600 hover:text-orange-600'
+              }`}
+            >
+              🔄 فاتورة مرتجع
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {cart.length > 0 && (
+              <span className={`text-white text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center ${
+                isReturnMode ? 'bg-orange-500' : 'bg-blue-500'
+              }`}>
+                {cart.length}
+              </span>
+            )}
+            {cart.length > 0 && (
+              <button
+                onClick={clearCart}
+                className="text-red-400 hover:text-red-500 hover:bg-red-50 transition-all p-1.5 rounded-lg cursor-pointer"
+                title="مسح السلة"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isReturnMode && (
+          <div className="bg-orange-50 border border-orange-200 rounded-lg px-2.5 py-1 text-[11px] font-bold text-orange-800 flex items-center gap-1.5">
+            <span>🔄</span>
+            <span>وضع فاتورة المرتجع: تعود الأصناف للمخزن ويُسترد المبلغ للعميل.</span>
+          </div>
         )}
       </div>
 
@@ -261,7 +420,7 @@ const CartManager = ({
                   
                   {/* Price Input (السعر) */}
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[9px] font-black text-slate-500 text-right pr-1">السعر (ج.م)</span>
+                    <span className="text-[9px] font-black text-slate-500 text-right pr-1">السعر</span>
                     <input
                       type="number"
                       value={priceValue}
@@ -273,13 +432,13 @@ const CartManager = ({
                       onChange={(e) => {
                         const val = e.target.value;
                         setEditingPrice(prev => ({ ...prev, [item.id]: val }));
-                        const parsed = parseFloat(val);
+                        const parsed = parseSafeFloat(val, NaN);
                         if (!isNaN(parsed) && parsed >= 0) {
                           updatePrice(item.id, parsed);
                         }
                       }}
                       onBlur={() => {
-                        const parsed = parseFloat(priceValue);
+                        const parsed = parseSafeFloat(priceValue, NaN);
                         if (isNaN(parsed) || parsed < 0) {
                           updatePrice(item.id, item.price);
                         }
@@ -311,7 +470,7 @@ const CartManager = ({
                         onChange={(e) => {
                           const val = e.target.value;
                           setEditingDiscount(prev => ({ ...prev, [item.id]: val }));
-                          const n = parseFloat(val);
+                          const n = parseSafeFloat(val, NaN);
                           if (!isNaN(n)) {
                             if (n > 100) {
                               notifyError('خصم خاطئ', 'الحد الأقصى للخصم 100%');
@@ -325,7 +484,7 @@ const CartManager = ({
                           }
                         }}
                         onBlur={() => {
-                          const n = parseFloat(discValue);
+                          const n = parseSafeFloat(discValue, NaN);
                           if (isNaN(n) || n < -100) updateItemDiscount(item.id, 0);
                           else if (n > 100) updateItemDiscount(item.id, 100);
                           setEditingDiscount(prev => {
@@ -335,13 +494,15 @@ const CartManager = ({
                           });
                         }}
                         placeholder="0"
-                        className={`w-full text-center font-bold py-1 px-1 rounded-md text-xs border focus:outline-none focus:ring-2 transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                        className={`w-full text-center font-bold py-1 pl-4 pr-1 rounded-md text-xs border focus:outline-none focus:ring-2 transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                           activeDisc > 0
                             ? 'bg-orange-50 border-orange-300 text-orange-700 focus:ring-orange-300'
-                            : 'bg-white border-slate-300 text-slate-700 focus:ring-blue-500'
+                            : activeDisc < 0
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-700 focus:ring-emerald-300'
+                              : 'bg-white border-slate-300 text-slate-700 focus:ring-blue-500'
                         }`}
                       />
-                      <Percent className={`absolute left-1 h-2.5 w-2.5 pointer-events-none ${activeDisc > 0 ? 'text-orange-400' : 'text-slate-300'}`} />
+                      <Percent className={`absolute left-1 h-2.5 w-2.5 pointer-events-none ${activeDisc > 0 ? 'text-orange-400' : activeDisc < 0 ? 'text-emerald-500' : 'text-slate-300'}`} />
                     </div>
                   </div>
 
@@ -366,13 +527,13 @@ const CartManager = ({
                         onChange={(e) => {
                           const val = e.target.value;
                           setEditingQty(prev => ({ ...prev, [item.id]: val }));
-                          const parsed = parseFloat(val);
+                          const parsed = parseSafeFloat(val, NaN);
                           if (!isNaN(parsed) && parsed > 0) {
                             updateQuantity(item.id, parsed);
                           }
                         }}
                         onBlur={() => {
-                          const parsed = parseFloat(qtyValue);
+                          const parsed = parseSafeFloat(qtyValue, NaN);
                           if (isNaN(parsed) || parsed <= 0) {
                             updateQuantity(item.id, 1);
                           }
@@ -396,7 +557,7 @@ const CartManager = ({
                 </div>
 
                 {/* Calculation Summary Footer */}
-                {(activeDisc > 0 || item.quantity > 1) && (
+                {(activeDisc !== 0 || item.quantity > 1) && (
                   <div className="flex justify-between items-center mt-1.5 pt-1 border-t border-slate-200/60 text-[11px]">
                     <div className="text-slate-400">
                       {activeDisc > 0 && (
@@ -404,9 +565,14 @@ const CartManager = ({
                           خصم: -{discAmt.toLocaleString()} ج
                         </span>
                       )}
+                      {activeDisc < 0 && (
+                        <span className="text-emerald-700 font-bold bg-emerald-100/80 px-1.5 py-0.5 rounded text-[10px]">
+                          زيادة: +{Math.abs(discAmt).toLocaleString()} ج
+                        </span>
+                      )}
                     </div>
                     <div className="font-extrabold text-slate-900 text-xs">
-                      {lineNet.toLocaleString()} ج.م
+                      {lineNet.toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </div>
                   </div>
                 )}
@@ -426,14 +592,14 @@ const CartManager = ({
               const line = safeMath.multiply(item.price, item.quantity);
               return safeMath.add(sum, safeMath.multiply(line, (Number(item.itemDiscount) || 0) / 100));
             }, 0);
-            return totalItemDisc > 0 ? (
+            return totalItemDisc !== 0 ? (
               <div className="flex justify-between items-center text-sm">
-                <span className="flex items-center gap-1.5 text-orange-600 font-medium">
+                <span className={`flex items-center gap-1.5 font-medium ${totalItemDisc > 0 ? 'text-orange-600' : 'text-emerald-700'}`}>
                   <Tag className="h-3.5 w-3.5" />
-                  خصومات الأصناف:
+                  {totalItemDisc > 0 ? 'خصومات الأصناف:' : 'زيادة على الأصناف:'}
                 </span>
-                <span className="text-orange-600 font-bold">
-                  -{totalItemDisc.toLocaleString('en-US', { maximumFractionDigits: 0 })} جنيه
+                <span className={`font-bold ${totalItemDisc > 0 ? 'text-orange-600' : 'text-emerald-700'}`}>
+                  {totalItemDisc > 0 ? '-' : '+'}{Math.abs(totalItemDisc).toLocaleString('en-US', { maximumFractionDigits: 2 })} جنيه
                 </span>
               </div>
             ) : null;
@@ -443,7 +609,7 @@ const CartManager = ({
           <div className="flex justify-between items-center text-sm">
             <span className="text-slate-500">المجموع الفرعي:</span>
             <span className="text-slate-700 font-semibold">
-              {getSubtotal.toLocaleString('en-US', { maximumFractionDigits: 0 })} جنيه
+              {getSubtotal.toLocaleString('en-US', { maximumFractionDigits: 2 })} جنيه
             </span>
           </div>
 
@@ -459,7 +625,7 @@ const CartManager = ({
             </div>
             <div className="flex items-center gap-2">
               <span className="text-red-500 font-semibold">
-                -{getDiscountAmount.toLocaleString('en-US', { maximumFractionDigits: 0 })} جنيه
+                -{getDiscountAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })} جنيه
               </span>
               <button
                 onClick={() => onOpenDiscountModal && onOpenDiscountModal()}
@@ -481,7 +647,7 @@ const CartManager = ({
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-purple-600 font-semibold">
-                  +{getTaxAmount.toLocaleString('en-US', { maximumFractionDigits: 0 })} جنيه
+                  +{getTaxAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })} جنيه
                 </span>
                 <button
                   onClick={() => onOpenTaxModal && onOpenTaxModal()}
@@ -498,7 +664,7 @@ const CartManager = ({
             <div className="flex justify-between items-center text-sm">
               <span className="text-slate-500">العربون:</span>
               <span className="text-blue-600 font-semibold">
-                {Number(downPayment.amount || 0).toLocaleString('en-US')} جنيه
+                {Number(downPayment.amount || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} جنيه
               </span>
             </div>
           )}
@@ -509,7 +675,7 @@ const CartManager = ({
               {downPayment.enabled ? 'المتبقي:' : 'الإجمالي:'}
             </span>
             <span className="text-blue-700 font-extrabold text-xl tracking-tight">
-              {getRemainingAmount.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+              {getRemainingAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
               <span className="text-sm text-slate-500 font-normal mr-1">جنيه</span>
             </span>
           </div>
@@ -545,23 +711,45 @@ const CartManager = ({
               <input
                 id="customer-name-input"
                 type="text"
+                autoComplete="off"
+                spellCheck="false"
+                autoCorrect="off"
                 value={customerInfo?.name || ''}
                 onChange={(e) => handleCustomerSearch(e.target.value, 'name')}
                 onFocus={() => { if (customerSuggestions.length > 0) setShowSuggestions(true); }}
-                onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+                onBlur={() => setTimeout(() => setShowSuggestions(false), 250)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    document.getElementById('customer-phone-input')?.focus();
+                  } else if (e.key === 'Escape') {
+                    setShowSuggestions(false);
+                  }
+                }}
                 placeholder="اسم العميل"
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:bg-white text-xs transition-all"
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:bg-white text-xs transition-all"
               />
               <input
                 id="customer-phone-input"
                 type="tel"
+                inputMode="tel"
+                autoComplete="off"
+                spellCheck="false"
+                autoCorrect="off"
                 value={customerInfo?.phone || ''}
                 onChange={(e) => handleCustomerSearch(e.target.value, 'phone')}
                 onFocus={() => { if (customerSuggestions.length > 0) setShowSuggestions(true); }}
-                onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
-                placeholder="رقم الهاتف *"
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:bg-white text-xs transition-all"
-                required
+                onBlur={() => setTimeout(() => setShowSuggestions(false), 250)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setShowSuggestions(false);
+                  } else if (e.key === 'Enter' && showSuggestions && customerSuggestions.length > 0) {
+                    e.preventDefault();
+                    selectCustomer(customerSuggestions[0]);
+                  }
+                }}
+                placeholder="رقم الهاتف"
+                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:bg-white text-xs transition-all"
               />
             </div>
 
@@ -571,18 +759,23 @@ const CartManager = ({
                 {customerSuggestions.map((cust, idx) => (
                   <div
                     key={idx}
-                    onClick={() => selectCustomer(cust)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      selectCustomer(cust);
+                    }}
                     className="p-2.5 border-b border-slate-50 hover:bg-blue-50 cursor-pointer flex flex-col transition-colors last:border-0"
                   >
                     <div className="flex justify-between items-center">
                       <span className="font-semibold text-sm text-slate-800">{cust.name}</span>
-                      <span className="text-xs text-slate-400">{cust.phone}</span>
+                      <span className="text-xs text-slate-600 font-mono font-bold bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                        📞 {cust.phone || 'بدون هاتف'}
+                      </span>
                     </div>
                     <div className="flex justify-between items-center mt-1">
                       <span className="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded-md">{cust.type || 'عميل عادي'}</span>
                       {Number(cust.debt) > 0 && (
                         <span className="text-[10px] bg-red-100 text-red-600 px-1.5 py-0.5 rounded-md font-bold">
-                          مديونية: {Number(cust.debt).toLocaleString('en-US')}
+                          مديونية سابقة: {Number(cust.debt).toLocaleString('en-US')} ج
                         </span>
                       )}
                     </div>
@@ -591,26 +784,86 @@ const CartManager = ({
               </div>
             )}
 
-            {customerInfo?.phone && customerInfo?.name && (
+            {(customerInfo?.name || customerInfo?.phone) && (
               <div className="mt-2 flex items-center justify-between gap-2 text-xs bg-blue-50 border border-blue-100 text-blue-800 p-2 rounded-lg flex-wrap">
-                <span className="font-semibold">👤 {customerInfo.name}</span>
+                <span className="font-semibold">👤 {customerInfo.name || 'عميل محدد'}</span>
+                {customerInfo.phone && <span className="text-slate-500 font-mono text-[11px]">{customerInfo.phone}</span>}
                 <span className="bg-blue-200 text-blue-800 px-1.5 py-0.5 rounded text-[10px]">
                   {customerInfo.type || 'عميل عادي'}
                 </span>
-                {Number(customerInfo.debt || 0) > 0 && (
-                  <span className="text-red-600 font-bold bg-red-50 px-1.5 py-0.5 rounded text-[10px]">
-                    مديونية: {(customerInfo.debt || 0).toLocaleString('en-US')} ج
+                {Number(customerInfo.debt || 0) > 0 ? (
+                  <span className="text-red-700 font-extrabold bg-red-50 border border-red-300 px-2 py-0.5 rounded-lg text-[11px] shadow-sm flex items-center gap-1">
+                    <span>⏳ مديونية سابقة:</span>
+                    <span>{Number(customerInfo.debt).toLocaleString('en-US')}</span>
+                  </span>
+                ) : (
+                  <span className="text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded text-[10px]">
+                    الحساب خالص (0 ج)
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerInfo({ name: '', phone: '' });
+                    setCustomerSuggestions([]);
+                    setShowSuggestions(false);
+                  }}
+                  className="text-slate-400 hover:text-red-600 p-0.5 rounded transition-colors mr-auto"
+                  title="مسح وإلغاء تحديد العميل"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             )}
-            {!customerInfo?.phone && (
-              <p className="text-red-400 text-[10px] mt-1.5 flex items-center gap-1">
-                <span>⚠️</span> رقم الهاتف مطلوب
+            {!customerInfo?.name && !customerInfo?.phone && (
+              <p className="text-slate-400 text-[10px] mt-1.5 flex items-center gap-1">
+                <span>ℹ️</span> اختياري: اكتب اسم أو هاتف العميل لتسجيل الفاتورة باسمه ومتابعة حسابه
               </p>
             )}
           </div>
         </div>
+      )}
+
+      {/* نافذة تأكيد مسح السلة عبر Portal خارج السلة حتى تظهر فوق كل الشاشة */}
+      {showClearConfirm && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/55 backdrop-blur-[2px] p-4"
+          style={{ direction: 'rtl' }}
+          onClick={() => setShowClearConfirm(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 w-full max-w-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-col items-center text-center">
+              <div className="w-12 h-12 rounded-full bg-red-50 border border-red-100 flex items-center justify-center mb-3">
+                <Trash2 className="h-6 w-6 text-red-500" />
+              </div>
+              <h3 className="text-lg font-extrabold text-slate-800 mb-1.5">مسح السلة بالكامل</h3>
+              <p className="text-sm text-slate-500 mb-6">
+                هل تريد حذف جميع المنتجات ({cart.length}) من السلة الحالية؟
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowClearConfirm(false)}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={confirmClearCart}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-white bg-red-600 hover:bg-red-700 shadow-sm transition-colors cursor-pointer"
+              >
+                نعم، امسح السلة
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

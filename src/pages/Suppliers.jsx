@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import soundManager from '../utils/soundManager.js';
-import { formatDate, formatTimeOnly, getCurrentDate } from '../utils/dateUtils.js';
+import { formatDate, formatTimeOnly, getCurrentDate, getLocalDateString } from '../utils/dateUtils.js';
 import databaseManager from '../utils/database';
 import syncManager from '../utils/syncManager.js';
 import { publish, subscribe, EVENTS } from '../utils/observerManager';
@@ -145,71 +145,81 @@ const Suppliers = () => {
   }, []);
 
   const filteredSuppliers = suppliers.filter(supplier => {
-    const matchesSearch = supplier.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      supplier.phone.includes(searchTerm) ||
-      supplier.email.toLowerCase().includes(searchTerm.toLowerCase());
+    if (!supplier) return false;
+    const q = (searchTerm || '').toLowerCase();
+    const matchesSearch = String(supplier.name || '').toLowerCase().includes(q) ||
+      String(supplier.phone || '').includes(searchTerm || '') ||
+      String(supplier.email || '').toLowerCase().includes(q);
     const matchesStatus = selectedStatus === 'الكل' || supplier.status === selectedStatus;
     return matchesSearch && matchesStatus;
   });
 
   const handleAddSupplier = async () => {
-    if (newSupplier.name && newSupplier.phone) {
-      const nowIso = new Date().toISOString();
-      const supplier = {
-        id: String(Date.now()),
-        ...newSupplier,
-        totalSpent: 0,
-        orders: 0,
-        lastVisit: getCurrentDate().split('T')[0],
-        joinDate: getCurrentDate().split('T')[0],
-        status: 'جديد',
-        sync_status: 'pending',
-        _isNewLocally: true,
-        created_at: nowIso,
-        updated_at: nowIso
-      };
-      const updatedSuppliers = [...suppliers, supplier];
-      setSuppliers(updatedSuppliers);
-
-      // 1. التحديث الفوري في IndexedDB وحفظ LocalStorage
-      await databaseManager.update('suppliers', supplier).catch(err => console.error('خطأ تحديث المورد في IDB:', err));
-      localStorage.setItem('suppliers', JSON.stringify(updatedSuppliers));
-
-      // 2. الإدراج المباشر في سحابة Supabase
-      if (isKeysConfigured && supabase) {
-        try {
-          const { error: supErr } = await supabase.from('suppliers').upsert({
-            id: supplier.id,
-            value: supplier,
-            updated_at: nowIso
-          });
-          if (!supErr) {
-            supplier.sync_status = 'synced';
-            delete supplier._isNewLocally;
-            await databaseManager.update('suppliers', supplier);
-          }
-        } catch (err) {
-          console.warn('⚠️ Direct cloud supplier insert warning:', err);
-        }
-      }
-
-      // 3. المزامنة الفورية للسحابة
-      await syncManager.syncStore('suppliers').catch(err => console.warn('مزامنة المورد خلفياً:', err));
-
-      publish(EVENTS.SUPPLIERS_CHANGED, {
-        type: 'create',
-        supplier: supplier,
-        suppliers: updatedSuppliers
-      });
-
-      setNewSupplier({
-        name: '',
-        phone: '',
-        email: '',
-        address: ''
-      });
-      setShowAddModal(false);
+    const cleanName = String(newSupplier.name || '').trim();
+    if (!cleanName) {
+      soundManager.play('error');
+      alert('يرجى إدخال اسم المورد');
+      return;
     }
+    soundManager.play('save');
+    const nowIso = new Date().toISOString();
+    const todayLocal = getLocalDateString();
+    const supplier = {
+      id: String(Date.now()),
+      ...newSupplier,
+      name: cleanName,
+      phone: String(newSupplier.phone || '').trim(),
+      totalSpent: 0,
+      orders: 0,
+      lastVisit: todayLocal,
+      joinDate: todayLocal,
+      status: 'جديد',
+      sync_status: 'pending',
+      _isNewLocally: true,
+      created_at: nowIso,
+      updated_at: nowIso
+    };
+    const updatedSuppliers = [...suppliers, supplier];
+    setSuppliers(updatedSuppliers);
+
+    // 1. التحديث الفوري في IndexedDB وحفظ LocalStorage
+    await databaseManager.update('suppliers', supplier).catch(err => console.error('خطأ تحديث المورد في IDB:', err));
+    localStorage.setItem('suppliers', JSON.stringify(updatedSuppliers));
+
+    // 2. الإدراج المباشر في سحابة Supabase
+    if (isKeysConfigured && supabase) {
+      try {
+        const { error: supErr } = await supabase.from('suppliers').upsert({
+          id: supplier.id,
+          value: supplier,
+          updated_at: nowIso
+        });
+        if (!supErr) {
+          supplier.sync_status = 'synced';
+          delete supplier._isNewLocally;
+          await databaseManager.update('suppliers', supplier);
+        }
+      } catch (err) {
+        console.warn('⚠️ Direct cloud supplier insert warning:', err);
+      }
+    }
+
+    // 3. المزامنة الفورية للسحابة (suppliers من جداول JSONB المحلية)
+    await syncManager.syncLocalStorageStore('suppliers').catch(err => console.warn('مزامنة المورد خلفياً:', err));
+
+    publish(EVENTS.SUPPLIERS_CHANGED, {
+      type: 'create',
+      supplier: supplier,
+      suppliers: updatedSuppliers
+    });
+
+    setNewSupplier({
+      name: '',
+      phone: '',
+      email: '',
+      address: ''
+    });
+    setShowAddModal(false);
   };
 
   const handleEditSupplier = (supplier) => {
@@ -224,57 +234,65 @@ const Suppliers = () => {
   };
 
   const handleUpdateSupplier = async () => {
-    if (editingSupplier && newSupplier.name && newSupplier.phone) {
-      const nowIso = new Date().toISOString();
-      const updatedSupplier = {
-        ...editingSupplier,
-        ...newSupplier,
-        id: String(editingSupplier.id),
-        sync_status: 'pending',
-        updated_at: nowIso
-      };
-      const updatedSuppliers = suppliers.map(c => String(c.id) === String(editingSupplier.id) ? updatedSupplier : c);
-      setSuppliers(updatedSuppliers);
-
-      // 1. التحديث الفوري في IndexedDB وحفظ LocalStorage
-      await databaseManager.update('suppliers', updatedSupplier).catch(err => console.error('خطأ تعديل المورد في IDB:', err));
-      localStorage.setItem('suppliers', JSON.stringify(updatedSuppliers));
-
-      // 2. التحديث المباشر في سحابة Supabase
-      if (isKeysConfigured && supabase) {
-        try {
-          const { error: supErr } = await supabase.from('suppliers').upsert({
-            id: updatedSupplier.id,
-            value: updatedSupplier,
-            updated_at: nowIso
-          });
-          if (!supErr) {
-            updatedSupplier.sync_status = 'synced';
-            await databaseManager.update('suppliers', updatedSupplier);
-          }
-        } catch (err) {
-          console.warn('⚠️ Direct cloud supplier update warning:', err);
-        }
-      }
-
-      // 3. المزامنة الفورية للسحابة
-      await syncManager.syncStore('suppliers').catch(err => console.warn('مزامنة تعديل المورد خلفياً:', err));
-
-      publish(EVENTS.SUPPLIERS_CHANGED, {
-        type: 'update',
-        supplier: updatedSupplier,
-        suppliers: updatedSuppliers
-      });
-
-      setEditingSupplier(null);
-      setNewSupplier({
-        name: '',
-        phone: '',
-        email: '',
-        address: ''
-      });
-      setShowAddModal(false);
+    if (!editingSupplier) return;
+    const cleanName = String(newSupplier.name || '').trim();
+    if (!cleanName) {
+      soundManager.play('error');
+      alert('يرجى إدخال اسم المورد');
+      return;
     }
+    soundManager.play('save');
+    const nowIso = new Date().toISOString();
+    const updatedSupplier = {
+      ...editingSupplier,
+      ...newSupplier,
+      name: cleanName,
+      phone: String(newSupplier.phone || '').trim(),
+      id: String(editingSupplier.id),
+      sync_status: 'pending',
+      updated_at: nowIso
+    };
+    const updatedSuppliers = suppliers.map(c => String(c.id) === String(editingSupplier.id) ? updatedSupplier : c);
+    setSuppliers(updatedSuppliers);
+
+    // 1. التحديث الفوري في IndexedDB وحفظ LocalStorage
+    await databaseManager.update('suppliers', updatedSupplier).catch(err => console.error('خطأ تعديل المورد في IDB:', err));
+    localStorage.setItem('suppliers', JSON.stringify(updatedSuppliers));
+
+    // 2. التحديث المباشر في سحابة Supabase
+    if (isKeysConfigured && supabase) {
+      try {
+        const { error: supErr } = await supabase.from('suppliers').upsert({
+          id: updatedSupplier.id,
+          value: updatedSupplier,
+          updated_at: nowIso
+        });
+        if (!supErr) {
+          updatedSupplier.sync_status = 'synced';
+          await databaseManager.update('suppliers', updatedSupplier);
+        }
+      } catch (err) {
+        console.warn('⚠️ Direct cloud supplier update warning:', err);
+      }
+    }
+
+    // 3. المزامنة الفورية للسحابة (suppliers من جداول JSONB المحلية)
+    await syncManager.syncLocalStorageStore('suppliers').catch(err => console.warn('مزامنة تعديل المورد خلفياً:', err));
+
+    publish(EVENTS.SUPPLIERS_CHANGED, {
+      type: 'update',
+      supplier: updatedSupplier,
+      suppliers: updatedSuppliers
+    });
+
+    setEditingSupplier(null);
+    setNewSupplier({
+      name: '',
+      phone: '',
+      email: '',
+      address: ''
+    });
+    setShowAddModal(false);
   };
 
   const handleDeleteSupplier = async (id) => {
@@ -305,7 +323,15 @@ const Suppliers = () => {
         }
       }
 
-      syncManager.syncStore('suppliers').catch(err => console.warn('مزامنة حذف المورد خلفياً:', err));
+      syncManager.syncLocalStorageStore('suppliers').catch(err => console.warn('مزامنة حذف المورد خلفياً:', err));
+
+      // تنظيف التوريدات والمدفوعات المرتبطة بالمورد المحذوف
+      try {
+        const allSupplies = JSON.parse(localStorage.getItem('supplier_supplies') || '[]');
+        localStorage.setItem('supplier_supplies', JSON.stringify(allSupplies.filter(s => String(s?.supplierId) !== targetIdStr)));
+        const allPayments = JSON.parse(localStorage.getItem('supplier_payments') || '[]');
+        localStorage.setItem('supplier_payments', JSON.stringify(allPayments.filter(p => String(p?.supplierId) !== targetIdStr)));
+      } catch (_) {}
 
       publish(EVENTS.SUPPLIERS_CHANGED, {
         type: 'delete',
@@ -325,8 +351,8 @@ const Suppliers = () => {
     }
   };
 
-  const topSuppliers = suppliers
-    .sort((a, b) => b.totalSpent - a.totalSpent)
+  const topSuppliers = [...suppliers]
+    .sort((a, b) => Number(b?.totalSpent || 0) - Number(a?.totalSpent || 0))
     .slice(0, 5);
 
   // الاشتراك في أحداث تغيير الموردين من صفحات أخرى
@@ -466,22 +492,22 @@ const Suppliers = () => {
               <div key={supplier.id} className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg hover:bg-opacity-20 transition-all duration-300">
                 <div className="flex items-center">
                   <div className="w-10 h-10 bg-gradient-to-r from-purple-500 to-indigo-500 rounded-full flex items-center justify-center mr-4 shadow-lg">
-                    <span className="text-slate-800 font-bold text-sm">{index + 1}</span>
+                    <span className="text-white font-bold text-sm">{index + 1}</span>
                   </div>
                   <div>
                     <p className="font-bold text-slate-800 text-lg">{supplier.name}</p>
                     <div className="flex items-center space-x-2 mt-1">
-                      <Phone className="h-3 w-3 text-green-400" />
-                      <p className="text-sm text-green-300 font-medium bg-green-500 bg-opacity-20 px-2 py-1 rounded-full">{supplier.phone}</p>
+                      <Phone className="h-3 w-3 text-green-600" />
+                      <p className="text-sm text-green-800 font-medium bg-green-100 px-2 py-0.5 rounded-full">{supplier.phone || 'بدون هاتف'}</p>
                     </div>
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="text-lg font-bold text-emerald-400 bg-emerald-500 bg-opacity-20 px-3 py-1 rounded-full">
-                    {supplier.totalSpent.toLocaleString('en-US')} ج.م
+                  <div className="text-lg font-bold text-emerald-700 bg-emerald-100 px-3 py-1 rounded-full">
+                    {Number(supplier?.totalSpent || 0).toLocaleString('en-US')} ج.م
                   </div>
-                  <div className="text-xs text-orange-300 bg-orange-500 bg-opacity-20 px-2 py-1 rounded-full mt-1">
-                    {supplier.orders} طلب
+                  <div className="text-xs text-orange-800 bg-orange-100 px-2 py-1 rounded-full mt-1">
+                    {Number(supplier?.orders || 0)} طلب
                   </div>
                 </div>
               </div>
@@ -516,14 +542,28 @@ const Suppliers = () => {
               </select>
             </div>
 
-            <button className="bg-gradient-to-r from-gray-600 to-gray-700 text-slate-800 px-4 py-3 rounded-lg hover:from-gray-700 hover:to-gray-800 transition-all duration-300 flex items-center border border-gray-500 border-opacity-30 hover:scale-105">
-              <Download className="h-5 w-5 mr-2" />
-              تصدير
-            </button>
-
-            <button className="bg-gradient-to-r from-green-600 to-emerald-600 text-slate-800 px-4 py-3 rounded-lg hover:from-green-700 hover:to-emerald-700 transition-all duration-300 flex items-center border border-green-500 border-opacity-30 hover:scale-105">
-              <Upload className="h-5 w-5 mr-2" />
-              استيراد
+            <button
+              onClick={() => {
+                soundManager.play('save');
+                const headers = ['الاسم', 'الهاتف', 'البريد الإلكتروني', 'العنوان', 'إجمالي المشتريات', 'عدد الطلبات', 'الحالة'];
+                const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+                const rows = filteredSuppliers.map(s => [
+                  s.name || '', s.phone || '', s.email || '', s.address || '',
+                  Number(s.totalSpent || 0), Number(s.orders || 0), s.status || ''
+                ].map(esc).join(','));
+                const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows].join('\n');
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `الموردين_${getLocalDateString()}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="bg-gradient-to-r from-gray-600 to-gray-700 text-white px-4 py-3 rounded-lg hover:from-gray-700 hover:to-gray-800 transition-all duration-300 flex items-center gap-2 border border-gray-500 border-opacity-30 cursor-pointer"
+            >
+              <Download className="h-5 w-5" />
+              تصدير CSV
             </button>
           </div>
         </div>
@@ -576,13 +616,13 @@ const Suppliers = () => {
                       </div>
                     </td>
                     <td className="px-4 md:px-6 py-4 whitespace-nowrap">
-                      <div className="text-sm font-bold text-emerald-400 bg-emerald-500 bg-opacity-20 px-3 py-1 rounded-full inline-block">
-                        {supplier.totalSpent.toLocaleString('en-US')} ج.م
+                      <div className="text-sm font-bold text-emerald-700 bg-emerald-100 px-3 py-1 rounded-full inline-block">
+                        {Number(supplier?.totalSpent || 0).toLocaleString('en-US')} ج.م
                       </div>
                     </td>
                     <td className="px-4 md:px-6 py-4 whitespace-nowrap">
-                      <div className="text-sm font-semibold text-orange-400 bg-orange-500 bg-opacity-20 px-3 py-1 rounded-full inline-block">
-                        {supplier.orders} طلب
+                      <div className="text-sm font-semibold text-orange-700 bg-orange-100 px-3 py-1 rounded-full inline-block">
+                        {Number(supplier?.orders || 0)} طلب
                       </div>
                     </td>
                     <td className="px-4 md:px-6 py-4 whitespace-nowrap">
@@ -643,15 +683,13 @@ const Suppliers = () => {
           }}
         >
           <div
-            className="glass-card p-6 w-full max-w-md mx-4 animate-fadeInUp"
+            className="bg-white p-6 w-full max-w-md mx-4 animate-fadeInUp"
             style={{
               position: 'relative',
               zIndex: 10000,
-              backgroundColor: 'rgba(17, 24, 39, 0.95)',
-              backdropFilter: 'blur(20px)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
+              border: '1px solid #e2e8f0',
               borderRadius: '16px',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
               maxHeight: '90vh',
               overflowY: 'auto'
             }}
@@ -720,7 +758,7 @@ const Suppliers = () => {
                 إلغاء
               </button>
               <button
-                onClick={() => { soundManager.play('save'); editingSupplier ? handleUpdateSupplier() : handleAddSupplier(); }}
+                onClick={() => { editingSupplier ? handleUpdateSupplier() : handleAddSupplier(); }}
                 className="btn-primary px-4 py-2"
               >
                 {editingSupplier ? 'تحديث' : 'إضافة'}

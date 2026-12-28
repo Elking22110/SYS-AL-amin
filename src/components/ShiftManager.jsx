@@ -20,6 +20,8 @@ import { formatDate, formatTimeOnly, formatDateOnly, formatDateTime, getCurrentD
 import { getNextShiftId } from '../utils/sequence.js';
 import safeMath from '../utils/safeMath.js';
 import databaseManager from '../utils/database.js';
+import syncManager from '../utils/syncManager.js';
+import storageOptimizer from '../utils/storageOptimizer.js';
 
 const ShiftManager = () => {
   const [shifts, setShifts] = useState([]);
@@ -83,16 +85,43 @@ const ShiftManager = () => {
           setCurrentShift(activeShiftData);
           console.log('✅ تم تحميل الوردية النشطة في ShiftManager:', activeShiftData.id);
         } else {
-          console.log('❌ الوردية المحفوظة ليست نشطة - سيتم حذفها');
-          localStorage.removeItem('activeShift');
+          console.log('❌ الوردية المحفوظة ليست نشطة - سيتم حذفها محلياً');
+          window.__bypass_sync_proxy__ = true;
+          try {
+            localStorage.removeItem('activeShift');
+            storageOptimizer.clearCache('activeShift');
+          } finally {
+            window.__bypass_sync_proxy__ = false;
+          }
           setCurrentShift(null);
         }
       } catch (error) {
         console.error('خطأ في تحليل الوردية النشطة:', error);
-        localStorage.removeItem('activeShift');
+        window.__bypass_sync_proxy__ = true;
+        try {
+          localStorage.removeItem('activeShift');
+          storageOptimizer.clearCache('activeShift');
+        } finally {
+          window.__bypass_sync_proxy__ = false;
+        }
         setCurrentShift(null);
       }
+    } else {
+      // Fallback: فحص قائمة shifts إذا كانت هناك وردية نشطة مفتوحة
+      try {
+        const savedShifts = JSON.parse(localStorage.getItem('shifts') || '[]');
+        const activeInShifts = Array.isArray(savedShifts) ? savedShifts.find(s => s && s.status === 'active') : null;
+        if (activeInShifts) {
+          setCurrentShift(activeInShifts);
+          localStorage.setItem('activeShift', JSON.stringify(activeInShifts));
+          console.log('✅ تم استعادة الوردية النشطة من قائمة الورديات:', activeInShifts.id);
+        }
+      } catch (_) {}
     }
+
+    // مزامنة سريعة خلفية لجلب أحدث الورديات والوردية النشطة من السحاب فور فتح الصفحة
+    syncManager.syncStore('shifts').catch(() => {});
+    syncManager.syncLocalStorageStore('activeShift').catch(() => {});
   }, []);
 
   // التحديث اللحظي عند تغير بيانات الوردية من نقطة البيع
@@ -112,7 +141,7 @@ const ShiftManager = () => {
 
     const onDataUpdated = (e) => {
       const target = e?.detail?.type || e?.detail?.table || e?.key;
-      if (!target || target === 'shift' || target === 'shifts' || target === 'active_shift' || target === 'sales') {
+      if (!target || target === 'shift' || target === 'shifts' || target === 'active_shift' || target === 'activeShift' || target === 'sales') {
         storageOptimizer.clearCache('activeShift');
         storageOptimizer.clearCache('shifts');
         reload();
@@ -176,7 +205,7 @@ const ShiftManager = () => {
     };
 
     setCurrentShift(newShift);
-    localStorage.setItem('activeShift', JSON.stringify(newShift));
+    storageOptimizer.setImmediate('activeShift', newShift);
     try { syncManager.triggerSync(); } catch (_) {}
     try { publish(EVENTS.SHIFTS_CHANGED, { type: 'start', shift: newShift }); } catch (_) { }
     try { window.dispatchEvent(new CustomEvent('shiftStarted', { detail: { shiftId: newShift.id } })); } catch (_) { }
@@ -275,7 +304,9 @@ const ShiftManager = () => {
     }
 
     // إرسال حالة الإغلاق للسحاب لتبليغ الأجهزة الأخرى وتحديد حالة الوردية كمكتملة
-    localStorage.setItem('activeShift', JSON.stringify({ ...updatedShift, status: 'completed' }));
+    const completedPayload = { ...updatedShift, status: 'completed' };
+    storageOptimizer.clearCache('activeShift');
+    localStorage.setItem('activeShift', JSON.stringify(completedPayload));
     try { syncManager.triggerSync(); } catch (_) {}
 
     try { publish(EVENTS.SHIFTS_CHANGED, { type: 'end', shift: updatedShift }); } catch (_) { }
@@ -288,17 +319,23 @@ const ShiftManager = () => {
       }
     }));
 
+    const endedShiftId = updatedShift.id;
     setTimeout(() => {
-      localStorage.removeItem('activeShift');
+      try {
+        const currentRaw = localStorage.getItem('activeShift');
+        const currentObj = currentRaw ? JSON.parse(currentRaw) : null;
+        // لا نحذف إلا إذا كانت لا تزال نفس الوردية المنتهية وليست وردية جديدة تم فتحها
+        if (!currentObj || (String(currentObj.id) === String(endedShiftId) && currentObj.status !== 'active')) {
+          window.__bypass_sync_proxy__ = true;
+          try {
+            localStorage.removeItem('activeShift');
+            storageOptimizer.clearCache('activeShift');
+          } finally {
+            window.__bypass_sync_proxy__ = false;
+          }
+        }
+      } catch (_) {}
     }, 1500);
-
-    // إرسال إشارة لإعادة تعيين بيانات نقطة البيع
-    window.dispatchEvent(new CustomEvent('shiftEnded', {
-      detail: {
-        message: 'تم إنهاء الوردية - سيتم إعادة تعيين البيانات',
-        shiftId: updatedShift.id
-      }
-    }));
 
     // تشغيل صوت إنهاء الوردية
     soundManager.play('endShift');

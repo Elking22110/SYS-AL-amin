@@ -29,7 +29,10 @@ export const generatePrintSnapshot = (invoice, storeInfo = {}) => {
       lineGross,
       lineDiscountAmount: lineDiscAmt,
       total: lineNet,
-      netUnitPrice
+      netUnitPrice,
+      isAddedItem: Boolean(item.isAddedItem),
+      isQuantityIncreased: Boolean(item.isQuantityIncreased),
+      originalQuantity: item.originalQuantity
     };
   });
 
@@ -54,7 +57,14 @@ export const generatePrintSnapshot = (invoice, storeInfo = {}) => {
     paymentMethod: invoice.paymentMethod || 'cash',
     paymentMethodText: invoice.paymentMethod === 'cash' ? 'نقدي' : invoice.paymentMethod === 'wallet' ? 'محفظة إلكترونية' : invoice.paymentMethod === 'instapay' ? 'انستا باي' : invoice.paymentMethod === 'deferred' ? 'آجل' : 'نقدي',
     previousDebt: Number(invoice.customerPreviousDebt) || Number(invoice.customer?.debt) || 0,
-    newTotalDebt: Number(invoice.customerNewTotalDebt) || 0,
+    newTotalDebt: invoice.customerNewTotalDebt !== undefined
+      ? Number(invoice.customerNewTotalDebt)
+      : safeMath.add(Number(invoice.customerPreviousDebt) || Number(invoice.customer?.debt) || 0, invoice.paymentMethod === 'deferred' ? Number(invoice.total || 0) : (invoice.downPayment?.enabled ? Number(remainingAmount || 0) : 0)),
+    addedItemsAmount: Number(invoice.addedItemsAmount || 0),
+    addedItemsPaidCash: Number(invoice.addedItemsPaidCash || 0),
+    addedItemsPaymentMode: invoice.addedItemsPaymentMode || 'deferred',
+    previousRemainingBeforeEdit: invoice.previousRemainingBeforeEdit,
+    previousTotalBeforeEdit: invoice.previousTotalBeforeEdit,
     items,
     grossSubtotal,
     totalItemDiscounts,
@@ -70,7 +80,8 @@ export const generatePrintSnapshot = (invoice, storeInfo = {}) => {
     managerName: storeInfo.managerName || storeInfo.storeDescription || 'إدارة محمد أمين',
     storePhone: storeInfo.companyPhone || storeInfo.storePhone || '01017856684 | 01200054511 | 01125291815',
     storeAddress: storeInfo.companyAddress || storeInfo.storeAddress || 'طريق القناطر - الحادثة بجوار ماركت سلسبيل',
-    logoSrc: storeInfo.logo || ''
+    logoSrc: storeInfo.logo || '',
+    showPreviousDebt: invoice.showPreviousDebt !== undefined ? invoice.showPreviousDebt : undefined
   };
 };
 

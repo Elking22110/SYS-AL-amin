@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus,
   Search,
@@ -85,7 +86,8 @@ const CategoryDrillDownModal = ({
   handleDeleteCategory,
   soundManager,
   onClose,
-  onAddProduct
+  onAddProduct,
+  inventoryEnabled = false
 }) => {
   const [drillMain, setDrillMain] = useState(null);
   const [drillSub, setDrillSub] = useState(null);
@@ -418,28 +420,12 @@ const Products = () => {
     notifyCategoryUpdated,
     notifyCategoryDeleted,
     notifyValidationError,
-    notifyDuplicateError
+    notifyDuplicateError,
+    notifySuccess,
+    notifyError
   } = useNotifications();
 
-  // فحص الصلاحيات (استثناء للمدير العام)
-  if (user?.role !== 'admin' && !hasPermission('manage_products')) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-purple-50 to-blue-50 flex items-center justify-center">
-        <div className="glass-card p-8 text-center max-w-md mx-4">
-          <div className="w-20 h-20 bg-red-500 bg-opacity-20 rounded-full mx-auto mb-6 flex items-center justify-center">
-            <Shield className="h-10 w-10 text-red-400" />
-          </div>
-          <h2 className="text-2xl font-bold text-slate-800 mb-4">غير مصرح لك</h2>
-          <p className="text-purple-200 mb-6">
-            ليس لديك صلاحية للوصول إلى صفحة المنتجات. يرجى التواصل مع المدير.
-          </p>
-          <div className="text-sm text-slate-500">
-            دورك الحالي: {user?.role === 'admin' ? 'مدير عام' : user?.role === 'manager' ? 'مدير' : 'كاشير'}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const hasProductsAccess = user?.role === 'admin' || hasPermission('manage_products');
   const [products, setProducts] = useState([]);
   const [inventoryEnabled, setInventoryEnabled] = useState(false);
 
@@ -524,6 +510,7 @@ const Products = () => {
   const [productImages, setProductImages] = useState({});
   const [selectedImage, setSelectedImage] = useState(null);
   const [showImageModal, setShowImageModal] = useState(false);
+  const [renameCategoryModal, setRenameCategoryModal] = useState({ isOpen: false, oldName: '', newName: '' });
   // تعريف الفئات قبل أي استخدام لها في callbacks
   const [categories, setCategories] = useState([]);
 
@@ -753,106 +740,128 @@ const Products = () => {
 
   // إضافة فئة جديدة
   const handleAddCategory = async () => {
-    if (!newCategory.name.trim()) {
-      notifyValidationError('اسم الفئة', 'اسم الفئة مطلوب ولا يمكن أن يكون فارغاً');
-      return;
-    }
+    try {
+      const trimmedName = String(newCategory.name || '').trim();
+      if (!trimmedName) {
+        notifyValidationError('اسم الفئة', 'اسم الفئة مطلوب ولا يمكن أن يكون فارغاً');
+        return;
+      }
 
-    const trimmedName = newCategory.name.trim();
+      // التحقق من عدم وجود فئة بنفس الاسم
+      const categoryExists = categories.some(cat => cat && cat.name === trimmedName);
+      if (categoryExists) {
+        notifyDuplicateError(trimmedName, 'فئة');
+        return;
+      }
 
-    // التحقق من عدم وجود فئة بنفس الاسم
-    const categoryExists = categories.some(cat => cat.name === trimmedName);
-    if (categoryExists) {
-      notifyDuplicateError(trimmedName, 'فئة');
-      return;
-    }
+      if (newCategoryType === 'sub' && !newCategory.parentId) {
+        notifyValidationError('المجموعة الرئيسية', 'يرجى اختيار المجموعة الرئيسية لهذه المجموعة الفرعية');
+        return;
+      }
 
-    if (newCategoryType === 'sub' && !newCategory.parentId) {
-      notifyValidationError('المجموعة الرئيسية', 'يرجى اختيار المجموعة الرئيسية لهذه المجموعة الفرعية');
-      return;
-    }
+      const catId = Date.now().toString();
+      const nowIso = new Date().toISOString();
+      const categoryToAdd = {
+        id: catId,
+        name: trimmedName,
+        description: newCategory.description || '',
+        parentId: newCategoryType === 'sub' ? newCategory.parentId : null,
+        sync_status: 'pending',
+        _isNewLocally: true,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
 
-    const catId = Date.now().toString();
-    const nowIso = new Date().toISOString();
-    const categoryToAdd = {
-      id: catId,
-      name: trimmedName,
-      description: newCategory.description || '',
-      parentId: newCategoryType === 'sub' ? newCategory.parentId : null,
-      sync_status: 'pending',
-      _isNewLocally: true,
-      created_at: nowIso,
-      updated_at: nowIso
-    };
+      // 1. الحفظ الفوري في IndexedDB لحماية البيانات المحلية من الاستبدال
+      await databaseManager.update('categories', categoryToAdd).catch(err => console.error('Error saving category to DB:', err));
 
-    // 1. الحفظ الفوري في IndexedDB لحماية البيانات المحلية من الاستبدال
-    await databaseManager.update('categories', categoryToAdd).catch(err => console.error('Error saving category to DB:', err));
+      const updatedCategories = [...categories, categoryToAdd];
+      setCategories(updatedCategories);
 
-    const updatedCategories = [...categories, categoryToAdd];
-    setCategories(updatedCategories);
+      // 2. الحفظ في localStorage وإبطال الكاش
+      try { localStorage.setItem('productCategories', JSON.stringify(updatedCategories)); } catch (lsErr) { console.warn('LS productCategories warning:', lsErr); }
+      storageOptimizer.clearCache();
+      try { invalidateCategoryCache(); } catch (_) {}
 
-    // 2. الحفظ في localStorage وإبطال الكاش
-    localStorage.setItem('productCategories', JSON.stringify(updatedCategories));
-    storageOptimizer.clearCache();
-    try { invalidateCategoryCache(); } catch (_) {}
-
-    // 3. الإدراج الصريح والمباشر في سحابة Supabase
-    if (isKeysConfigured && supabase) {
-      try {
-        const { error: catErr } = await supabase.from('categories').insert({
-          id: catId,
-          name: trimmedName,
-          parent_id: categoryToAdd.parentId || null,
-          updated_at: nowIso
-        });
-        if (!catErr) {
-          categoryToAdd.sync_status = 'synced';
-          delete categoryToAdd._isNewLocally;
-          await databaseManager.update('categories', categoryToAdd);
+      // 3. الإدراج الصريح والمباشر في سحابة Supabase
+      if (isKeysConfigured && supabase) {
+        try {
+          const { error: catErr } = await supabase.from('categories').insert({
+            id: catId,
+            name: trimmedName,
+            parent_id: categoryToAdd.parentId || null,
+            updated_at: nowIso
+          });
+          if (!catErr) {
+            categoryToAdd.sync_status = 'synced';
+            delete categoryToAdd._isNewLocally;
+            await databaseManager.update('categories', categoryToAdd).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('⚠️ [Products] Direct cloud category insert warning:', err);
         }
-      } catch (err) {
-        console.warn('⚠️ [Products] Direct cloud category insert warning:', err);
       }
+
+      // 4. تشغيل مزامنة السحابة خلفياً
+      syncManager.syncStore('categories').catch(err => console.warn('Background sync category create:', err));
+
+      // إرسال إشارات التحديث
+      window.dispatchEvent(new CustomEvent('categoriesUpdated', {
+        detail: {
+          action: 'added',
+          category: categoryToAdd,
+          categories: updatedCategories
+        }
+      }));
+
+      try {
+        publish(EVENTS.CATEGORIES_CHANGED, {
+          type: 'create',
+          category: categoryToAdd,
+          categories: updatedCategories
+        });
+      } catch (_) {}
+
+      const addedCategoryName = trimmedName;
+      setNewCategory({ name: '', description: '', parentId: '' });
+      setNewCategoryType('main');
+      setShowAddCategoryModal(false);
+
+      notifyCategoryAdded(addedCategoryName);
+    } catch (err) {
+      console.error('❌ [Products] handleAddCategory error:', err);
+      notifyError('إضافة فئة', 'تعذر حفظ الفئة الجديدة، يرجى المحاولة مرة أخرى');
     }
-
-    // 4. تشغيل مزامنة السحابة خلفياً
-    syncManager.syncStore('categories').catch(err => console.warn('Background sync category create:', err));
-
-    // إرسال إشارات التحديث
-    window.dispatchEvent(new CustomEvent('categoriesUpdated', {
-      detail: {
-        action: 'added',
-        category: categoryToAdd,
-        categories: updatedCategories
-      }
-    }));
-
-    publish(EVENTS.CATEGORIES_CHANGED, {
-      type: 'create',
-      category: categoryToAdd,
-      categories: updatedCategories
-    });
-
-    const addedCategoryName = trimmedName;
-    setNewCategory({ name: '', description: '', parentId: '' });
-    setNewCategoryType('main');
-    setShowAddCategoryModal(false);
-
-    notifyCategoryAdded(addedCategoryName);
   };
 
   // حذف فئة
   const handleDeleteCategory = async (categoryName) => {
     if (categoryName === 'الكل') {
-      alert('لا يمكن حذف فئة "الكل"');
+      notifyError('حذف فئة', 'لا يمكن حذف فئة "الكل"');
       return;
     }
 
 
-    // التحقق من وجود منتجات في هذه الفئة
-    const productsInCategory = products.filter(product => product.category === categoryName);
+    // التحقق من وجود فئات فرعية أو منتجات مرتبطة بهذه الفئة (عبر الاسم أو المعرف الرئيسي/الفرعي)
+    const targetCatObj = categories.find(cat => cat && (cat.name === categoryName || String(cat.id) === String(categoryName)));
+    const targetCatIdStr = targetCatObj?.id ? String(targetCatObj.id) : String(categoryName);
+    const childSubCats = categories.filter(c => c && c.parentId && (String(c.parentId) === targetCatIdStr || c.parentId === categoryName));
+    if (childSubCats.length > 0) {
+      notifyError('حذف فئة', `لا يمكن حذف هذه الفئة لأنها تحتوي على ${childSubCats.length} فئة فرعية. يرجى حذف الفئات الفرعية أولاً.`);
+      return;
+    }
+
+    const productsInCategory = products.filter(product =>
+      product && (
+        product.category === categoryName ||
+        String(product.mainCategoryId || product.main_category_id || '') === targetCatIdStr ||
+        product.mainCategoryId === categoryName ||
+        String(product.subCategoryId || product.sub_category_id || '') === targetCatIdStr ||
+        product.subCategoryId === categoryName
+      )
+    );
     if (productsInCategory.length > 0) {
-      alert(`لا يمكن حذف هذه الفئة لأنها تحتوي على ${productsInCategory.length} منتج. يرجى نقل المنتجات إلى فئة أخرى أولاً.`);
+      notifyError('حذف فئة', `لا يمكن حذف هذه الفئة لأنها تحتوي على ${productsInCategory.length} منتج. يرجى نقل المنتجات إلى فئة أخرى أولاً.`);
       return;
     }
 
@@ -893,106 +902,218 @@ const Products = () => {
   };
 
   const handleUpdateCategorySubmit = async () => {
-    if (!editCategoryForm.name.trim()) {
-      alert('اسم الفئة مطلوب');
-      return;
-    }
-    
-    // التحقق من عدم التكرار
-    const duplicate = categories.some(c => c.id !== editingCategory.id && c.name === editCategoryForm.name.trim());
-    if (duplicate) {
-      alert('هناك فئة أخرى تحمل هذا الاسم بالفعل');
-      return;
-    }
-    
-    const oldName = editingCategory.name;
-    const newName = editCategoryForm.name.trim();
-    const catIdStr = String(editingCategory.id);
-    const nowIso = new Date().toISOString();
-
-    const targetCategoryObj = {
-      ...editingCategory,
-      id: catIdStr,
-      name: newName,
-      parentId: editCategoryForm.parentId || null,
-      sync_status: 'pending',
-      updated_at: nowIso
-    };
-
-    // 1. الحفظ الفوري للتعديل في IndexedDB
-    await databaseManager.update('categories', targetCategoryObj).catch(err => console.error('Error updating category in DB:', err));
-
-    const updatedCategories = categories.map(c => {
-      if (String(c.id) === catIdStr) {
-        return targetCategoryObj;
+    try {
+      if (!editingCategory) return;
+      const newName = String(editCategoryForm.name || '').trim();
+      if (!newName) {
+        notifyValidationError('اسم الفئة', 'اسم الفئة مطلوب');
+        return;
       }
-      if (String(c.parentId) === catIdStr || c.parentId === oldName) {
-        return { ...c, parentId: catIdStr || newName };
+      
+      const oldName = editingCategory.name;
+      const catIdStr = String(editingCategory.id || editingCategory.name);
+
+      // التحقق من عدم التكرار
+      const duplicate = categories.some(c => c && String(c.id || c.name) !== catIdStr && c.name === newName);
+      if (duplicate) {
+        notifyDuplicateError(newName, 'فئة');
+        return;
       }
-      return c;
-    });
+      
+      const nowIso = new Date().toISOString();
 
-    let updatedProducts = products;
-    if (oldName !== newName || editingCategory.id) {
-      updatedProducts = products.map(p => {
-        let isMain = p.mainCategoryId === editingCategory.id || p.mainCategoryId === oldName;
-        let isSub = p.subCategoryId === editingCategory.id || p.subCategoryId === oldName;
-        let matchesName = p.category === oldName;
+      const targetCategoryObj = {
+        ...editingCategory,
+        id: catIdStr,
+        name: newName,
+        parentId: editCategoryForm.parentId || null,
+        sync_status: 'pending',
+        updated_at: nowIso
+      };
 
-        let mainId = p.mainCategoryId;
-        let subId = p.subCategoryId;
-        let catName = p.category;
+      // 1. الحفظ الفوري للتعديل في IndexedDB
+      await databaseManager.update('categories', targetCategoryObj).catch(err => console.error('Error updating category in DB:', err));
 
-        if (isMain) mainId = editingCategory.id;
-        if (isSub) subId = editingCategory.id;
-        if (matchesName || isSub) catName = newName;
-
-        return {
-          ...p,
-          mainCategoryId: mainId,
-          subCategoryId: subId,
-          category: catName
-        };
-      });
-    }
-
-    setCategories(updatedCategories);
-    localStorage.setItem('productCategories', JSON.stringify(updatedCategories));
-
-    setProducts(updatedProducts);
-    localStorage.setItem('products', JSON.stringify(updatedProducts));
-    storageOptimizer.clearCache();
-    try { invalidateCategoryCache(); } catch (_) {}
-
-    // 2. التحديث المباشر في سحابة Supabase Cloud
-    if (isKeysConfigured && supabase) {
-      try {
-        const { error: catErr } = await supabase.from('categories').upsert({
-          id: catIdStr,
-          name: newName,
-          parent_id: targetCategoryObj.parentId || null,
-          updated_at: nowIso
-        });
-        if (!catErr) {
-          targetCategoryObj.sync_status = 'synced';
-          await databaseManager.update('categories', targetCategoryObj);
+      const updatedCategories = categories.map(c => {
+        if (!c) return c;
+        if (String(c.id || c.name) === catIdStr) {
+          return targetCategoryObj;
         }
-      } catch (err) {
-        console.warn('⚠️ [Products] Direct cloud category update warning:', err);
+        if (String(c.parentId) === catIdStr || c.parentId === oldName) {
+          return { ...c, parentId: catIdStr || newName };
+        }
+        return c;
+      });
+
+      let updatedProducts = products;
+      if (oldName !== newName || catIdStr) {
+        updatedProducts = products.map(p => {
+          if (!p) return p;
+          let isMain = String(p.mainCategoryId || '') === catIdStr || p.mainCategoryId === oldName;
+          let isSub = String(p.subCategoryId || '') === catIdStr || p.subCategoryId === oldName;
+          let matchesName = p.category === oldName;
+
+          let mainId = p.mainCategoryId;
+          let subId = p.subCategoryId;
+          let catName = p.category;
+
+          if (isMain) mainId = editingCategory.id || catIdStr;
+          if (isSub) subId = editingCategory.id || catIdStr;
+          if (matchesName || isSub) catName = newName;
+
+          return {
+            ...p,
+            mainCategoryId: mainId,
+            subCategoryId: subId,
+            category: catName
+          };
+        });
       }
+
+      setCategories(updatedCategories);
+      try { localStorage.setItem('productCategories', JSON.stringify(updatedCategories)); } catch (lsErr) { console.warn('LS categories warning:', lsErr); }
+
+      setProducts(updatedProducts);
+      try { localStorage.setItem('products', JSON.stringify(updatedProducts)); } catch (lsErr) { console.warn('LS products warning:', lsErr); }
+      storageOptimizer.clearCache();
+      try { invalidateCategoryCache(); } catch (_) {}
+
+      // 2. التحديث المباشر في سحابة Supabase Cloud
+      if (isKeysConfigured && supabase) {
+        try {
+          const { error: catErr } = await supabase.from('categories').upsert({
+            id: catIdStr,
+            name: newName,
+            parent_id: targetCategoryObj.parentId || null,
+            updated_at: nowIso
+          });
+          if (!catErr) {
+            targetCategoryObj.sync_status = 'synced';
+            await databaseManager.update('categories', targetCategoryObj).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('⚠️ [Products] Direct cloud category update warning:', err);
+        }
+      }
+
+      // 3. تشغيل مزامنة السحابة
+      syncManager.syncStore('categories').catch(err => console.warn('Background sync category update:', err));
+
+      try { publish(EVENTS.CATEGORIES_CHANGED, { type: 'update', from: oldName, to: newName, categories: updatedCategories }); } catch (_) {}
+      try { publish(EVENTS.PRODUCTS_CHANGED, { type: 'bulk_update_category', from: oldName, to: newName, products: updatedProducts }); } catch (_) {}
+      
+      window.dispatchEvent(new CustomEvent('categoriesUpdated', { detail: { action: 'updated', categories: updatedCategories } }));
+      window.dispatchEvent(new CustomEvent('productsUpdated', { detail: { action: 'updated', products: updatedProducts } }));
+
+      setEditingCategory(null);
+      notifySuccess('تعديل الفئة', 'تم تعديل الفئة بنجاح');
+    } catch (err) {
+      console.error('❌ [Products] handleUpdateCategorySubmit error:', err);
+      notifyError('تعديل الفئة', 'تعذر حفظ تعديل الفئة، يرجى المحاولة مرة أخرى');
     }
+  };
 
-    // 3. تشغيل مزامنة السحابة
-    syncManager.syncStore('categories').catch(err => console.warn('Background sync category update:', err));
+  // تنفيذ إعادة تسمية الفئة المحددة عبر نافذة داخلية (بدلاً من window.prompt غير المدعوم في Electron)
+  const handleConfirmRenameCategory = async () => {
+    try {
+      const oldName = renameCategoryModal.oldName;
+      const newName = String(renameCategoryModal.newName || '').trim();
+      if (!oldName || !newName || newName === oldName) {
+        setRenameCategoryModal({ isOpen: false, oldName: '', newName: '' });
+        return;
+      }
+      if (categories.some(c => c && c.name === newName)) {
+        notifyDuplicateError(newName, 'فئة');
+        return;
+      }
 
-    publish(EVENTS.CATEGORIES_CHANGED, { type: 'update', from: oldName, to: newName, categories: updatedCategories });
-    publish(EVENTS.PRODUCTS_CHANGED, { type: 'bulk_update_category', from: oldName, to: newName, products: updatedProducts });
-    
-    window.dispatchEvent(new CustomEvent('categoriesUpdated', { detail: { action: 'updated', categories: updatedCategories } }));
-    window.dispatchEvent(new CustomEvent('productsUpdated', { detail: { action: 'updated', products: updatedProducts } }));
+      const catToEdit = categories.find(c => c && c.name === oldName);
+      if (!catToEdit) {
+        setRenameCategoryModal({ isOpen: false, oldName: '', newName: '' });
+        return;
+      }
+      const catIdStr = String(catToEdit.id || catToEdit.name);
+      const isMainCat = !catToEdit.parentId;
+      const nowIso = new Date().toISOString();
 
-    setEditingCategory(null);
-    alert('تم تعديل الفئة بنجاح');
+      const updatedCategoryObj = {
+        ...catToEdit,
+        id: catIdStr,
+        name: newName,
+        updated_at: nowIso
+      };
+
+      const changedSubCats = [];
+      const updatedCategories = categories.map(c => {
+        if (!c) return c;
+        if (c.name === oldName || String(c.id || c.name) === catIdStr) {
+          return updatedCategoryObj;
+        }
+        if (isMainCat && (String(c.parentId) === catIdStr || c.parentId === oldName)) {
+          const nextParentId = String(c.parentId) === catIdStr && catToEdit.id ? catIdStr : newName;
+          const updatedSub = { ...c, parentId: nextParentId, updated_at: nowIso };
+          changedSubCats.push(updatedSub);
+          return updatedSub;
+        }
+        return c;
+      });
+
+      setCategories(updatedCategories);
+      await syncManager.markPending('categories', updatedCategoryObj).catch(err => console.error('خطأ حفظ تعديل الفئة:', err));
+      for (const sub of changedSubCats) {
+        await syncManager.markPending('categories', sub).catch(() => {});
+      }
+      try { localStorage.setItem('productCategories', JSON.stringify(updatedCategories)); } catch (lsErr) { console.warn('LS categories warning:', lsErr); }
+
+      const updatedProductsLocal = await Promise.all(products.map(async p => {
+        if (!p) return p;
+        const isProductInMain = isMainCat && (String(p.mainCategoryId || '') === catIdStr || p.mainCategoryId === oldName || p.category === oldName);
+        const isProductInSub = !isMainCat && (String(p.subCategoryId || '') === catIdStr || p.subCategoryId === oldName || p.category === oldName);
+
+        if (isProductInMain || isProductInSub) {
+          const up = {
+            ...p,
+            category: !isMainCat ? newName : (p.category === oldName ? newName : p.category),
+            mainCategoryId: isMainCat ? (p.mainCategoryId ? (String(p.mainCategoryId) === catIdStr ? catIdStr : newName) : newName) : p.mainCategoryId,
+            updated_at: nowIso
+          };
+          await syncManager.markPending('products', up).catch(err => console.error('خطأ تحديث منتج تكتيكي:', err));
+          return up;
+        }
+        return p;
+      }));
+
+      setProducts(updatedProductsLocal);
+      try { localStorage.setItem('products', JSON.stringify(updatedProductsLocal)); } catch (lsErr) { console.warn('LS products warning:', lsErr); }
+      storageOptimizer.clearCache();
+      try { invalidateCategoryCache(); } catch (_) {}
+
+      syncManager.syncStore('categories').catch(err => console.warn('مزامنة الفئات خلفياً:', err));
+      syncManager.syncStore('products').catch(err => console.warn('مزامنة المنتجات خلفياً:', err));
+
+      try { publish(EVENTS.CATEGORIES_CHANGED, { type: 'update', from: oldName, to: newName, categories: updatedCategories }); } catch (_) {}
+      try { publish(EVENTS.PRODUCTS_CHANGED, { type: 'bulk_update_category', from: oldName, to: newName }); } catch (_) {}
+
+      window.dispatchEvent(new CustomEvent('categoriesUpdated', {
+        detail: {
+          action: 'updated',
+          oldCategory: oldName,
+          newCategory: newName,
+          categories: updatedCategories
+        }
+      }));
+
+      setRenameCategoryModal({ isOpen: false, oldName: '', newName: '' });
+      notifyCategoryUpdated(oldName, newName);
+      if (isMainCat) {
+        setSelectedMainCategory(newName);
+      } else {
+        setSelectedSubCategory(newName);
+      }
+    } catch (err) {
+      console.error('❌ [Products] handleConfirmRenameCategory error:', err);
+      notifyError('تعديل الفئة', 'تعذر تعديل اسم الفئة، يرجى المحاولة مرة أخرى');
+    }
   };
 
   // تحميل الفئات المحفوظة بدون إدخال بيانات افتراضية
@@ -1056,55 +1177,73 @@ const Products = () => {
     return { mainName, mainId, subName, subId };
   }, [categories]);
 
-  const filteredProducts = products.filter(product => {
+  // ⚡ الفلترة محفوظة (memo) — كانت بتتعاد مع كل حرف بيتكتب في نافذة إضافة/تعديل المنتج
+  const filteredProducts = React.useMemo(() => {
     const term = searchTerm.toLowerCase();
-    const matchesSearch = 
-      product.name.toLowerCase().includes(term) ||
-      String(product.id).includes(term) ||
-      (product.barcode && String(product.barcode).includes(term)) ||
-      (product.supplierCode && String(product.supplierCode).includes(term)) ||
-      (product.sku && String(product.sku).includes(term));
 
-    const { mainName, mainId, subName, subId } = resolveProductCategories(product);
-
-    // 1. تصفية الفئة الرئيسية
-    let matchesMain = true;
+    // البحث عن الفئة المختارة مرة واحدة بدل ما يتعاد لكل منتج
+    let targetMainId = null;
     if (selectedMainCategory !== 'الكل') {
       const targetMainCat = categories.find(c => (!c.parentId && !c.parent_id) && c.name === selectedMainCategory);
-      const targetMainId = targetMainCat ? targetMainCat.id : selectedMainCategory;
-      matchesMain = (
-        mainName === selectedMainCategory ||
-        String(mainId) === String(targetMainId) ||
-        String(product.mainCategoryId || product.main_category_id) === String(targetMainId) ||
-        (product.mainCategoryId || product.main_category_id) === selectedMainCategory ||
-        product.category === selectedMainCategory
-      );
+      targetMainId = targetMainCat ? targetMainCat.id : selectedMainCategory;
     }
-
-    // 2. تصفية الفئة الفرعية
-    let matchesSub = true;
+    let targetSubId = null;
+    let targetSubName = null;
     if (selectedSubCategory !== 'الكل') {
       const targetSubCat = categories.find(c => c.name === selectedSubCategory || String(c.id) === selectedSubCategory);
-      const targetSubId = targetSubCat ? targetSubCat.id : selectedSubCategory;
-      const targetSubName = targetSubCat ? targetSubCat.name : selectedSubCategory;
-
-      matchesSub = (
-        subName === targetSubName ||
-        String(subId) === String(targetSubId) ||
-        String(product.subCategoryId || product.sub_category_id) === String(targetSubId) ||
-        (product.subCategoryId || product.sub_category_id) === targetSubName ||
-        product.category === targetSubName
-      );
+      targetSubId = targetSubCat ? targetSubCat.id : selectedSubCategory;
+      targetSubName = targetSubCat ? targetSubCat.name : selectedSubCategory;
     }
 
-    return matchesSearch && matchesMain && matchesSub;
-  });
+    return products.filter(product => {
+      if (!product) return false;
+      const matchesSearch = 
+        String(product.name || '').toLowerCase().includes(term) ||
+        String(product.id || '').includes(term) ||
+        (product.barcode && String(product.barcode).includes(term)) ||
+        (product.supplierCode && String(product.supplierCode).includes(term)) ||
+        (product.sku && String(product.sku).includes(term));
+      if (!matchesSearch) return false;
+
+      const { mainName, mainId, subName, subId } = resolveProductCategories(product);
+
+      // 1. تصفية الفئة الرئيسية
+      let matchesMain = true;
+      if (selectedMainCategory !== 'الكل') {
+        matchesMain = (
+          mainName === selectedMainCategory ||
+          String(mainId) === String(targetMainId) ||
+          String(product.mainCategoryId || product.main_category_id) === String(targetMainId) ||
+          (product.mainCategoryId || product.main_category_id) === selectedMainCategory ||
+          product.category === selectedMainCategory
+        );
+      }
+      if (!matchesMain) return false;
+
+      // 2. تصفية الفئة الفرعية
+      let matchesSub = true;
+      if (selectedSubCategory !== 'الكل') {
+        matchesSub = (
+          subName === targetSubName ||
+          String(subId) === String(targetSubId) ||
+          String(product.subCategoryId || product.sub_category_id) === String(targetSubId) ||
+          (product.subCategoryId || product.sub_category_id) === targetSubName ||
+          product.category === targetSubName
+        );
+      }
+
+      return matchesSub;
+    });
+  }, [products, searchTerm, selectedMainCategory, selectedSubCategory, categories, resolveProductCategories]);
 
   const sortedFilteredProducts = React.useMemo(() => {
     return sortProductsByHistoricalOrder(filteredProducts, selectedMainCategory);
   }, [filteredProducts, selectedMainCategory]);
 
-  const displayedProducts = sortedFilteredProducts.slice(0, visibleCount);
+  const displayedProducts = React.useMemo(
+    () => sortedFilteredProducts.slice(0, visibleCount),
+    [sortedFilteredProducts, visibleCount]
+  );
 
   // معالج إعادة الترتيب لسحب المنتجات بالضغط المطول في جدول المنتجات
   const handleReorderProducts = React.useCallback(async (fromIdx, toIdx) => {
@@ -1315,40 +1454,55 @@ const Products = () => {
         const newCostVal = costToken ? parseFloat(costToken) : NaN;
 
         if (codeToken && !isNaN(newPriceVal)) {
-          // البحث عن كافة المنتجات المطابقة بالباركود فقط
+          // البحث عن كافة المنتجات المطابقة بالباركود أو كود المورد
           let matchedProds = products.filter(p =>
-            p.barcode && String(p.barcode).trim() === codeToken
+            p && (
+              (p.barcode && String(p.barcode).trim() === codeToken) ||
+              (p.supplierCode && String(p.supplierCode).trim() === codeToken)
+            )
           );
 
           // المطابقة الصارمة بالباركود وأكواد الموردين فقط
 
           if (matchedProds.length > 0) {
             matchedProds.forEach(found => {
-              const mainCatId = String(found.mainCategoryId || '').toLowerCase();
-              const catName = String(found.category || '').toLowerCase();
-              const isBROrSmart = 
-                mainCatId.includes('br') || 
-                mainCatId.includes('بي ار') ||
-                mainCatId.includes('بولي') ||
-                mainCatId.includes('بلاكور') ||
-                mainCatId.includes('smart') || 
-                mainCatId.includes('سمارت') || 
-                mainCatId.includes('اسمارت') ||
-                mainCatId.includes('كيسيل') ||
-                mainCatId.includes('كيسل') ||
-                mainCatId.includes('متنوع') ||
-                catName.includes('br') || 
-                catName.includes('بي ار') ||
-                catName.includes('بولي') ||
-                catName.includes('smart') || 
-                catName.includes('سمارت') || 
-                catName.includes('اسمارت') ||
-                catName.includes('كيسيل') ||
-                catName.includes('كيسل');
+              // توحيد الحروف العربية (أ/إ/آ ← ا ، ى ← ي ، ة ← ه) لتفادي اختلاف الكتابة
+              const normalizeAr = (v) => String(v || '')
+                .toLowerCase()
+                .replace(/[أإآ]/g, 'ا')
+                .replace(/ى/g, 'ي')
+                .replace(/ة/g, 'ه');
+
+              // ترجمة معرفات الفئات (حتى لو أرقام) لأسماء الفئات الحقيقية + قراءة كل صيغ الحقول
+              let resolvedMain = '';
+              let resolvedSub = '';
+              try {
+                const resolved = resolveProductCategories(found);
+                resolvedMain = resolved.mainName || '';
+                resolvedSub = resolved.subName || '';
+              } catch (_) {}
+
+              const categoryText = normalizeAr([
+                found.mainCategoryId,
+                found.main_category_id,
+                found.subCategoryId,
+                found.sub_category_id,
+                found.category,
+                resolvedMain,
+                resolvedSub,
+                found.name
+              ].filter(Boolean).join(' | '));
+
+              const allowedKeywords = ['br', 'بي ار', 'بولي', 'بلاكور', 'smart', 'سمارت', 'اسمارت', 'كيسيل', 'كيسل', 'متنوع'];
+              const isBROrSmart = allowedKeywords.some(k => categoryText.includes(normalizeAr(k)));
 
               if (isBROrSmart) {
-                const oldPrice = found.price || 0;
-                const isUnchanged = Math.abs(oldPrice - newPriceVal) < 0.01;
+                const oldPrice = Number(found.price) || 0;
+                const oldCost = Number(found.costPrice ?? found.cost) || 0;
+                const resolvedNewCost = !isNaN(newCostVal) ? newCostVal : oldCost;
+                const priceChanged = bulkUpdateFields.price ? Math.abs(oldPrice - newPriceVal) >= 0.01 : false;
+                const costChanged = bulkUpdateFields.costPrice && !isNaN(newCostVal) ? Math.abs(oldCost - resolvedNewCost) >= 0.01 : false;
+                const isUnchanged = !priceChanged && !costChanged;
                 if (isUnchanged) {
                   unchangedCount++;
                 } else {
@@ -1359,9 +1513,9 @@ const Products = () => {
                   product: found,
                   code: codeToken,
                   oldPrice: oldPrice,
-                  oldCostPrice: found.costPrice || 0,
+                  oldCostPrice: oldCost,
                   newPrice: newPriceVal,
-                  newCostPrice: !isNaN(newCostVal) ? newCostVal : found.costPrice || 0,
+                  newCostPrice: resolvedNewCost,
                   status: isUnchanged ? 'no_change' : 'match'
                 });
               } else {
@@ -1393,8 +1547,10 @@ const Products = () => {
     });
 
     setBulkPreview(matches);
+    const excludedCount = matches.filter(m => m.status === 'excluded_category').length;
     setBulkImportMessage(
-      `📊 تحليل القائمة: سيتم تحديث ${matchCount} منتج | ⏭️ ${unchangedCount} بدون تغيير | ⚠️ ${notFoundCount} غير موجود بالسيستم.`
+      `📊 تحليل القائمة: سيتم تحديث ${matchCount} منتج | ⏭️ ${unchangedCount} بدون تغيير | ⚠️ ${notFoundCount} غير موجود بالسيستم.` +
+      (excludedCount > 0 ? ` | 🚫 ${excludedCount} مستبعد (فئة أخرى).` : '')
     );
   };
 
@@ -1479,7 +1635,7 @@ const Products = () => {
     const matchedItems = bulkPreview.filter(m => m.status === 'match');
     const matchedCount = matchedItems.length;
     if (matchedCount === 0) {
-      alert('لم يتم العثور على أي منتجات مطابقة لتحديث أسعارها');
+      notifyError('تحديث الأسعار', 'لم يتم العثور على أي منتجات مطابقة لتحديث أسعارها');
       return;
     }
 
@@ -1487,6 +1643,8 @@ const Products = () => {
     localStorage.setItem('products_backup_before_bulk', JSON.stringify(products));
 
     let autoLinkedCount = 0;
+    const bulkNowIso = new Date().toISOString();
+    const changedProducts = [];
     const updatedProducts = products.map(p => {
       const match = bulkPreview.find(m => m.status === 'match' && m.product && m.product.id === p.id);
       if (match) {
@@ -1496,7 +1654,10 @@ const Products = () => {
         }
         if (bulkUpdateFields.costPrice) {
           updated.costPrice = match.newCostPrice;
+          updated.cost = match.newCostPrice;
         }
+        // تحديث تاريخ التعديل حتى لا تعتبر المزامنة نسخة السحاب القديمة أحدث
+        updated.updated_at = bulkNowIso;
         // ربط كود المورد تلقائياً بحقل supplierCode المخصص للمورد
         // (حقل barcode محجوز لكود المدير AL.XXXX لا نكتب فوقه)
         // المرات الجاية ستتطابق بـ supplierCode مباشرة بدقة 100%
@@ -1505,6 +1666,7 @@ const Products = () => {
           updated.supplierCode = match.code;
           autoLinkedCount++;
         }
+        changedProducts.push(updated);
         return updated;
       }
       return p;
@@ -1542,6 +1704,14 @@ const Products = () => {
     localStorage.setItem('products', JSON.stringify(updatedProducts));
     storageOptimizer.clearCache();
 
+    // حفظ المنتجات المعدلة في IndexedDB كـ pending ثم رفعها للسحابة (نفس مسار تعديل المنتج الفردي)
+    await Promise.all(
+      changedProducts.map(p =>
+        syncManager.markPending('products', p).catch(err => console.error('خطأ حفظ تحديث السعر في IDB:', err))
+      )
+    );
+    await syncManager.syncStore('products').catch(err => console.warn('مزامنة تحديث الأسعار خلفياً:', err));
+
     // إرسال الإشارات لتحديث المزامنة ونقاط البيع
     window.dispatchEvent(new CustomEvent('productsUpdated', {
       detail: {
@@ -1560,203 +1730,237 @@ const Products = () => {
     setBulkInputText('');
     setBulkPreview([]);
     setBulkImportMessage('');
-    const autoLinkMsg = autoLinkedCount > 0 ? `\n🔗 تم ربط كود المورد تلقائياً بـ ${autoLinkedCount} منتج — المرات الجاية ستتم المطابقة بالكود مباشرة بدقة 100%.` : '';
-    alert(`✅ تم تحديث أسعار ${matchedCount} منتج بنجاح ومزامنتها وأرشفتها!${autoLinkMsg}\n\n⏪ تم حفظ نسخة احتياطية للتراجع عنها في أي وقت من أعلى الصفحة.`);
+    const autoLinkMsg = autoLinkedCount > 0 ? ` وتم ربط كود المورد تلقائياً بـ ${autoLinkedCount} منتج.` : '';
+    notifySuccess('تحديث الأسعار', `تم تحديث أسعار ${matchedCount} منتج بنجاح ومزامنتها وأرشفتها!${autoLinkMsg} تم حفظ نسخة احتياطية للتراجع عنها.`);
   };
 
-  const handleRollbackPrices = () => {
+  const handleRollbackPrices = async () => {
     try {
       const backupDataStr = localStorage.getItem('products_backup_before_bulk');
       if (!backupDataStr) {
-        alert('لا توجد نسخة احتياطية للتراجع عنها');
+        notifyError('استعادة الأسعار', 'لا توجد نسخة احتياطية للتراجع عنها');
         return;
       }
       const backupProducts = JSON.parse(backupDataStr);
       if (!Array.isArray(backupProducts)) {
-        alert('بيانات النسخة الاحتياطية غير صالحة');
+        notifyError('استعادة الأسعار', 'بيانات النسخة الاحتياطية غير صالحة');
         return;
       }
 
-      setProducts(backupProducts);
-      localStorage.setItem('products', JSON.stringify(backupProducts));
+      const nowIso = new Date().toISOString();
+      const prevById = new Map(products.map(p => [String(p?.id), p]));
+      const stampedBackup = backupProducts.map(bp => {
+        const cur = prevById.get(String(bp?.id));
+        const changed = !cur || Number(cur.price) !== Number(bp.price) || Number(cur.costPrice ?? cur.cost ?? 0) !== Number(bp.costPrice ?? bp.cost ?? 0);
+        return changed ? { ...bp, updated_at: nowIso, sync_status: 'pending' } : bp;
+      });
+
+      setProducts(stampedBackup);
+      localStorage.setItem('products', JSON.stringify(stampedBackup));
       localStorage.removeItem('products_backup_before_bulk');
       storageOptimizer.clearCache();
+
+      // مزامنة التراجع مع IndexedDB والسحابة حتى لا تعيده المزامنة للخلف
+      const changedRecords = stampedBackup.filter(p => p.sync_status === 'pending');
+      for (const rec of changedRecords) {
+        await syncManager.markPending('products', rec).catch(() => {});
+      }
+      if (changedRecords.length > 0) {
+        syncManager.syncStore('products').catch(() => {});
+      }
 
       // إرسال الإشارات لتحديث المزامنة ونقاط البيع
       window.dispatchEvent(new CustomEvent('productsUpdated', {
         detail: {
           action: 'updated',
-          products: backupProducts
+          products: stampedBackup
         }
       }));
 
       publish(EVENTS.PRODUCTS_CHANGED, {
         type: 'update_bulk_rollback',
-        products: backupProducts
+        products: stampedBackup
       });
 
-      alert('⏪ تم التراجع واستعادة الأسعار السابقة بنجاح!');
+      notifySuccess('استعادة الأسعار', '⏪ تم التراجع واستعادة الأسعار السابقة ومزامنتها بنجاح!');
     } catch (err) {
       console.error(err);
-      alert('حدث خطأ أثناء استعادة النسخة الاحتياطية');
+      notifyError('خطأ', 'حدث خطأ أثناء استعادة النسخة الاحتياطية');
     }
   };
 
   const handleAddProduct = async () => {
-    // التحقق من صحة البيانات
-    if (!newProduct.name.trim()) {
-      notifyValidationError('اسم المنتج', 'اسم المنتج مطلوب ولا يمكن أن يكون فارغاً');
-      return;
-    }
-
-    if (!newProduct.price || parseFloat(newProduct.price) <= 0) {
-      notifyValidationError('السعر', 'السعر مطلوب ويجب أن يكون أكبر من صفر');
-      return;
-    }
-
-    // التحقق من عدم تكرار اسم المنتج
-    const existingProduct = products.find(p => p.name.toLowerCase() === newProduct.name.toLowerCase());
-    if (existingProduct) {
-      notifyDuplicateError(newProduct.name, 'منتج');
-      return;
-    }
-
-    // التحقق من عدم تكرار الباركود عند إدخال باركود جديد
-    const barcodeStr = (newProduct.barcode || '').toString().trim();
-    if (barcodeStr) {
-      const existingBarcodeProduct = products.find(p => p.barcode && String(p.barcode).trim().toLowerCase() === barcodeStr.toLowerCase());
-      if (existingBarcodeProduct) {
-        notifyValidationError('الباركود', 'هذا الباركود مرتبط بمنتج موجود بالفعل.');
+    try {
+      const trimmedProdName = String(newProduct.name || '').trim();
+      // التحقق من صحة البيانات
+      if (!trimmedProdName) {
+        notifyValidationError('اسم المنتج', 'اسم المنتج مطلوب ولا يمكن أن يكون فارغاً');
         return;
       }
-    }
 
-
-    // التحقق من اختيار المجموعة الرئيسية
-    if (!newProduct.mainCategoryId) {
-      notifyValidationError('المجموعة الرئيسية', 'يرجى اختيار المجموعة الرئيسية');
-      return;
-    }
-
-    if (inventoryEnabled) {
-      if (newProduct.stock === '' || isNaN(parseInt(newProduct.stock))) {
-        notifyValidationError('المخزون', 'يرجى إدخال كمية المخزون (إدارة المخزون مفعّلة)');
+      if (!newProduct.price || parseFloat(newProduct.price) <= 0) {
+        notifyValidationError('السعر', 'السعر مطلوب ويجب أن يكون أكبر من صفر');
         return;
       }
-      if (parseInt(newProduct.stock) < 0) {
-        notifyValidationError('المخزون', 'المخزون لا يمكن أن يكون سالباً');
+
+      // التحقق من عدم تكرار اسم المنتج (محمي ضد الأسماء الفارغة)
+      const existingProduct = products.find(p => p && p.name && String(p.name).trim().toLowerCase() === trimmedProdName.toLowerCase());
+      if (existingProduct) {
+        notifyDuplicateError(trimmedProdName, 'منتج');
         return;
       }
-      if (newProduct.minStock === '' || isNaN(parseInt(newProduct.minStock))) {
-        notifyValidationError('الحد الأدنى', 'يرجى إدخال الحد الأدنى للمخزون');
+
+      // التحقق من عدم تكرار الباركود عند إدخال باركود جديد
+      const barcodeStr = (newProduct.barcode || '').toString().trim();
+      if (barcodeStr) {
+        const existingBarcodeProduct = products.find(p => p && p.barcode && String(p.barcode).trim().toLowerCase() === barcodeStr.toLowerCase());
+        if (existingBarcodeProduct) {
+          notifyValidationError('الباركود', 'هذا الباركود مرتبط بمنتج موجود بالفعل.');
+          return;
+        }
+      }
+
+      // التحقق من اختيار المجموعة الرئيسية
+      if (!newProduct.mainCategoryId) {
+        notifyValidationError('المجموعة الرئيسية', 'يرجى اختيار المجموعة الرئيسية');
         return;
       }
-      if (parseInt(newProduct.minStock) < 0) {
-        notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون سالباً');
-        return;
+
+      if (inventoryEnabled) {
+        if (newProduct.stock === '' || isNaN(parseInt(newProduct.stock))) {
+          notifyValidationError('المخزون', 'يرجى إدخال كمية المخزون (إدارة المخزون مفعّلة)');
+          return;
+        }
+        if (parseInt(newProduct.stock) < 0) {
+          notifyValidationError('المخزون', 'المخزون لا يمكن أن يكون سالباً');
+          return;
+        }
+        if (newProduct.minStock === '' || isNaN(parseInt(newProduct.minStock))) {
+          notifyValidationError('الحد الأدنى', 'يرجى إدخال الحد الأدنى للمخزون');
+          return;
+        }
+        if (parseInt(newProduct.minStock) < 0) {
+          notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون سالباً');
+          return;
+        }
+        if (parseInt(newProduct.minStock) > parseInt(newProduct.stock)) {
+          notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون أكبر من المخزون الحالي');
+          return;
+        }
       }
-      if (parseInt(newProduct.minStock) > parseInt(newProduct.stock)) {
-        notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون أكبر من المخزون الحالي');
-        return;
-      }
-    }
 
-    const nowIso = new Date().toISOString();
-    const subProds = products.filter(p => String(p.subCategoryId || p.category) === String(newProduct.subCategoryId || finalCategoryName));
-    const nextSort = getNextSortOrder(subProds);
+      const nowIso = new Date().toISOString();
+      const addMainCatObj = categories.find(c => c && (String(c.id) === String(newProduct.mainCategoryId) || c.name === newProduct.mainCategoryId));
+      const addSubCatObj = newProduct.subCategoryId ? categories.find(c => c && (String(c.id) === String(newProduct.subCategoryId) || c.name === newProduct.subCategoryId)) : null;
+      const finalCategoryName = addSubCatObj ? addSubCatObj.name : (addMainCatObj ? addMainCatObj.name : (newProduct.category || ''));
+      const subProds = products.filter(p => p && String(p.subCategoryId || p.category) === String(newProduct.subCategoryId || finalCategoryName));
+      const nextSort = getNextSortOrder(subProds);
 
-    const product = {
-      id: String(Date.now()),
-      ...newProduct,
-      price: parseFloat(newProduct.price),
-      wholesalePrice: newProduct.wholesalePrice !== '' && newProduct.wholesalePrice !== undefined && !isNaN(parseFloat(newProduct.wholesalePrice)) ? parseFloat(newProduct.wholesalePrice) : parseFloat(newProduct.price),
-      stock: newProduct.stock !== '' && newProduct.stock !== undefined && !isNaN(parseInt(newProduct.stock)) ? parseInt(newProduct.stock) : 0,
-      minStock: newProduct.minStock !== '' && newProduct.minStock !== undefined && !isNaN(parseInt(newProduct.minStock)) ? parseInt(newProduct.minStock) : 0,
-      sort_order: nextSort,
-      sync_status: 'pending',
-      _isNewLocally: true,
-      created_at: nowIso,
-      updated_at: nowIso
-    };
-    const updatedProducts = [...products, product];
-    setProducts(updatedProducts);
+      const product = {
+        id: String(Date.now()),
+        ...newProduct,
+        name: trimmedProdName,
+        category: finalCategoryName,
+        price: parseFloat(newProduct.price),
+        wholesalePrice: newProduct.wholesalePrice !== '' && newProduct.wholesalePrice !== undefined && !isNaN(parseFloat(newProduct.wholesalePrice)) ? parseFloat(newProduct.wholesalePrice) : parseFloat(newProduct.price),
+        stock: newProduct.stock !== '' && newProduct.stock !== undefined && !isNaN(parseInt(newProduct.stock)) ? parseInt(newProduct.stock) : 0,
+        minStock: newProduct.minStock !== '' && newProduct.minStock !== undefined && !isNaN(parseInt(newProduct.minStock)) ? parseInt(newProduct.minStock) : 0,
+        sort_order: nextSort,
+        sync_status: 'pending',
+        _isNewLocally: true,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      const updatedProducts = [...products, product];
+      setProducts(updatedProducts);
 
-    // 1. التحديث الفوري في IndexedDB وحفظ LocalStorage
-    await databaseManager.update('products', product).catch(err => console.error('خطأ تحديث قاعدة البيانات للمنتج:', err));
-    localStorage.setItem('products', JSON.stringify(updatedProducts));
-    storageOptimizer.clearCache();
+      // 1. التحديث الفوري في IndexedDB وحفظ LocalStorage
+      await databaseManager.update('products', product).catch(err => console.error('خطأ تحديث قاعدة البيانات للمنتج:', err));
+      try { localStorage.setItem('products', JSON.stringify(updatedProducts)); } catch (lsErr) { console.warn('LS products warning:', lsErr); }
+      storageOptimizer.clearCache();
 
-    // 2. الإدراج المباشر والصريح في سحابة Supabase
-    if (isKeysConfigured && supabase) {
-      try {
-        let imageVal = product.imagePath || product.image_path || null;
-        if (product.customColor || product.supplierCode || product.wholesalePrice) {
-          imageVal = JSON.stringify({
-            color: product.customColor || '',
-            code: product.supplierCode || '',
-            wp: product.wholesalePrice || 0,
-            img: (typeof imageVal === 'string' && imageVal.startsWith('{')) ? (JSON.parse(imageVal).img || '') : (imageVal || '')
+      // 2. الإدراج المباشر والصريح في سحابة Supabase
+      if (isKeysConfigured && supabase) {
+        try {
+          let imageVal = product.imagePath || product.image_path || null;
+          if (product.customColor || product.supplierCode || product.wholesalePrice) {
+            let existingImg = imageVal || '';
+            if (typeof imageVal === 'string' && imageVal.startsWith('{')) {
+              try { existingImg = JSON.parse(imageVal).img || ''; } catch (_) { existingImg = ''; }
+            }
+            imageVal = JSON.stringify({
+              color: product.customColor || '',
+              code: product.supplierCode || '',
+              wp: product.wholesalePrice || 0,
+              img: existingImg
+            });
+          }
+
+          const { error: prodErr } = await supabase.from('products').insert({
+            id: product.id,
+            name: product.name,
+            price: product.price,
+            cost: product.costPrice || product.cost || 0,
+            stock: product.stock,
+            barcode: product.barcode || null,
+            main_category_id: product.mainCategoryId || null,
+            sub_category_id: product.subCategoryId || null,
+            sort_order: product.sort_order,
+            image_path: imageVal,
+            updated_at: nowIso
           });
+          if (!prodErr) {
+            product.sync_status = 'synced';
+            delete product._isNewLocally;
+            await databaseManager.update('products', product).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('⚠️ [Products] Direct cloud product insert warning:', err);
         }
+      }
 
-        const { error: prodErr } = await supabase.from('products').insert({
-          id: product.id,
-          name: product.name,
-          price: product.price,
-          cost: product.costPrice || product.cost || 0,
-          stock: product.stock,
-          barcode: product.barcode || null,
-          main_category_id: product.mainCategoryId || null,
-          sub_category_id: product.subCategoryId || null,
-          sort_order: product.sort_order,
-          image_path: imageVal,
-          updated_at: nowIso
+      // 3. تشغيل مزامنة السحابة خلفياً
+      await syncManager.syncStore('products').catch(err => console.warn('مزامنة الإضافة خلفياً:', err));
+
+      // إرسال إشارة لتحديث نقطة البيع فورياً
+      window.dispatchEvent(new CustomEvent('productsUpdated', {
+        detail: {
+          action: 'added',
+          product: product,
+          products: updatedProducts
+        }
+      }));
+
+      // نشر حدث تغيير المنتجات
+      try {
+        publish(EVENTS.PRODUCTS_CHANGED, {
+          type: 'create',
+          product: product,
+          products: updatedProducts
         });
-        if (!prodErr) {
-          product.sync_status = 'synced';
-          delete product._isNewLocally;
-          await databaseManager.update('products', product);
-        }
-      } catch (err) {
-        console.warn('⚠️ [Products] Direct cloud product insert warning:', err);
-      }
+      } catch (_) {}
+
+      setNewProduct({
+        name: '',
+        price: '',
+        category: '',
+        mainCategoryId: '',
+        subCategoryId: '',
+        stock: '',
+        minStock: '',
+        barcode: '',
+        supplierCode: '',
+        wholesalePrice: '',
+        customColor: ''
+      });
+      setShowAddModal(false);
+
+      // إشعار نجاح الإضافة
+      notifyProductAdded(product.name);
+    } catch (err) {
+      console.error('❌ [Products] handleAddProduct error:', err);
+      notifyError('إضافة منتج', 'تعذر حفظ المنتج الجديد، يرجى المحاولة مرة أخرى');
     }
-
-    // 3. تشغيل مزامنة السحابة خلفياً
-    await syncManager.syncStore('products').catch(err => console.warn('مزامنة الإضافة خلفياً:', err));
-
-    // إرسال إشارة لتحديث نقطة البيع فورياً
-    window.dispatchEvent(new CustomEvent('productsUpdated', {
-      detail: {
-        action: 'added',
-        product: product,
-        products: updatedProducts
-      }
-    }));
-
-    // نشر حدث تغيير المنتجات
-    publish(EVENTS.PRODUCTS_CHANGED, {
-      type: 'create',
-      product: product,
-      products: updatedProducts
-    });
-
-    setNewProduct({
-      name: '',
-      price: '',
-      category: '',
-      mainCategoryId: '',
-      subCategoryId: '',
-      stock: '',
-      minStock: '',
-      barcode: '',
-      supplierCode: '',
-      wholesalePrice: ''
-    });
-    setShowAddModal(false);
-
-    // إشعار نجاح الإضافة
-    notifyProductAdded(product.name);
   };
 
   const handleEditProduct = (product) => {
@@ -1824,182 +2028,196 @@ const Products = () => {
   };
 
   const handleUpdateProduct = async () => {
-    if (!editingProduct) return;
+    try {
+      if (!editingProduct) return;
 
-    const trimmedName = (newProduct.name || '').trim();
-    if (!trimmedName) {
-      notifyValidationError('اسم المنتج', 'اسم المنتج مطلوب ولا يمكن أن يكون فارغاً');
-      return;
-    }
-
-    // التحقق من عدم تكرار الباركود عند تعديل منتج موجود
-    const barcodeStr = (newProduct.barcode || '').toString().trim();
-    if (barcodeStr) {
-      const existingBarcodeProduct = products.find(p => 
-        String(p.id) !== String(editingProduct.id) && 
-        p.barcode && 
-        String(p.barcode).trim().toLowerCase() === barcodeStr.toLowerCase()
-      );
-      if (existingBarcodeProduct) {
-        notifyValidationError('الباركود', 'هذا الباركود مرتبط بمنتج موجود بالفعل.');
+      const trimmedName = String(newProduct.name || '').trim();
+      if (!trimmedName) {
+        notifyValidationError('اسم المنتج', 'اسم المنتج مطلوب ولا يمكن أن يكون فارغاً');
         return;
       }
-    }
 
-
-    if (newProduct.price === '' || newProduct.price === null || newProduct.price === undefined || isNaN(parseFloat(newProduct.price)) || parseFloat(newProduct.price) < 0) {
-      notifyValidationError('السعر', 'يرجى إدخال سعر صحيح للمنتج');
-      return;
-    }
-
-    if (!newProduct.mainCategoryId) {
-      notifyValidationError('المجموعة الرئيسية', 'يرجى اختيار المجموعة الرئيسية للمنتج');
-      return;
-    }
-
-    if (inventoryEnabled) {
-      if (newProduct.stock === '' || isNaN(parseInt(newProduct.stock))) {
-        notifyValidationError('المخزون', 'يرجى إدخال كمية المخزون (إدارة المخزون مفعّلة)');
-        return;
-      }
-      if (parseInt(newProduct.stock) < 0) {
-        notifyValidationError('المخزون', 'المخزون لا يمكن أن يكون سالباً');
-        return;
-      }
-      if (newProduct.minStock === '' || isNaN(parseInt(newProduct.minStock))) {
-        notifyValidationError('الحد الأدنى', 'يرجى إدخال الحد الأدنى للمخزون');
-        return;
-      }
-      if (parseInt(newProduct.minStock) < 0) {
-        notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون سالباً');
-        return;
-      }
-      if (parseInt(newProduct.minStock) > parseInt(newProduct.stock)) {
-        notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون أكبر من المخزون الحالي');
-        return;
-      }
-    }
-
-    // استخراج الفئة الرئيسية والفرعية بدقة
-    const mainCatObj = categories.find(c => String(c.id) === String(newProduct.mainCategoryId) || c.name === newProduct.mainCategoryId);
-    const subCatObj = newProduct.subCategoryId ? categories.find(c => String(c.id) === String(newProduct.subCategoryId) || c.name === newProduct.subCategoryId) : null;
-
-    const finalCategoryName = subCatObj ? subCatObj.name : (mainCatObj ? mainCatObj.name : newProduct.category || '');
-
-    const nowIso = new Date().toISOString();
-    const targetIdStr = String(editingProduct.id);
-
-    const updatedProduct = {
-      ...editingProduct,
-      ...newProduct,
-      id: targetIdStr,
-      name: trimmedName,
-      price: parseFloat(newProduct.price),
-      wholesalePrice: newProduct.wholesalePrice !== '' && newProduct.wholesalePrice !== undefined && !isNaN(parseFloat(newProduct.wholesalePrice)) ? parseFloat(newProduct.wholesalePrice) : (editingProduct && editingProduct.wholesalePrice !== undefined ? editingProduct.wholesalePrice : parseFloat(newProduct.price)),
-      mainCategoryId: mainCatObj ? (mainCatObj.id || mainCatObj.name) : newProduct.mainCategoryId,
-      subCategoryId: subCatObj ? (subCatObj.id || subCatObj.name) : (newProduct.subCategoryId || null),
-      category: finalCategoryName,
-      stock: newProduct.stock !== '' && newProduct.stock !== undefined && !isNaN(parseInt(newProduct.stock)) ? parseInt(newProduct.stock) : (editingProduct && editingProduct.stock !== undefined ? editingProduct.stock : 0),
-      minStock: newProduct.minStock !== '' && newProduct.minStock !== undefined && !isNaN(parseInt(newProduct.minStock)) ? parseInt(newProduct.minStock) : (editingProduct && editingProduct.minStock !== undefined ? editingProduct.minStock : 0),
-      updated_at: nowIso
-    };
-
-    // مطابقة المعرفات بنص صريح لضمان التحديث في القائمة
-    const updatedProducts = products.map(p => String(p.id) === targetIdStr ? updatedProduct : p);
-    setProducts(updatedProducts);
-
-    // 1. التحديث الصريح لـ IndexedDB من خلال syncManager (الجهة الوحيدة المسموح لها بتعيين pending)
-    await syncManager.markPending('products', updatedProduct).catch(err => console.error('خطأ حفظ تعديل المنتج في IDB:', err));
-
-    // 2. الحفظ في LocalStorage وتفريغ الكاش
-    localStorage.setItem('products', JSON.stringify(updatedProducts));
-    storageOptimizer.clearCache();
-
-    // 3. المزامنة السحابية الفورية بعد التأكد من حفظ الحالة المحلية
-    await syncManager.syncStore('products').catch(err => console.warn('مزامنة التعديل خلفياً:', err));
-
-    // إرسال إشارة لتحديث نقطة البيع والصفحات فورياً
-    window.dispatchEvent(new CustomEvent('productsUpdated', {
-      detail: {
-        action: 'updated',
-        product: updatedProduct,
-        products: updatedProducts
-      }
-    }));
-
-    // نشر حدث تغيير المنتجات
-    publish(EVENTS.PRODUCTS_CHANGED, {
-      type: 'update',
-      product: updatedProduct,
-      products: updatedProducts
-    });
-
-    setEditingProduct(null);
-    setNewProduct({
-      name: '',
-      price: '',
-      category: '',
-      mainCategoryId: '',
-      subCategoryId: '',
-      stock: '',
-      minStock: '',
-      barcode: '',
-      supplierCode: '',
-      wholesalePrice: '',
-      customColor: ''
-    });
-    setShowAddModal(false);
-
-    // إشعار نجاح التحديث
-    notifyProductUpdated(updatedProduct.name);
-  };
-
-  const handleDeleteProduct = async (id) => {
-    const targetIdStr = String(id);
-    const product = products.find(p => String(p.id) === targetIdStr);
-    if (window.confirm('هل أنت متأكد من حذف هذا المنتج؟')) {
-      const updatedProducts = products.filter(p => String(p.id) !== targetIdStr);
-      setProducts(updatedProducts);
-
-      // 1. تسجيل شاهد الحذف وسجل الحذف محلياً وسحابياً فوراً
-      syncManager.addDeletedTombstone('products', targetIdStr);
-      await databaseManager.delete('products', targetIdStr);
-
-      // 2. الحفظ في LocalStorage وتفريغ الكاش
-      localStorage.setItem('products', JSON.stringify(updatedProducts));
-      storageOptimizer.clearCache();
-
-      // 3. الحذف المباشر الصريح من سحابة Supabase للتأكد من التنفيذ الفوري
-      if (isKeysConfigured && supabase) {
-        try {
-          await supabase.from('products').delete().eq('id', targetIdStr);
-          await databaseManager.deletePhysical('products', targetIdStr);
-        } catch (cloudErr) {
-          console.warn('⚠️ [Products] Direct cloud delete warning:', cloudErr);
+      // التحقق من عدم تكرار الباركود عند تعديل منتج موجود
+      const barcodeStr = (newProduct.barcode || '').toString().trim();
+      if (barcodeStr) {
+        const existingBarcodeProduct = products.find(p => 
+          p &&
+          String(p.id) !== String(editingProduct.id) && 
+          p.barcode && 
+          String(p.barcode).trim().toLowerCase() === barcodeStr.toLowerCase()
+        );
+        if (existingBarcodeProduct) {
+          notifyValidationError('الباركود', 'هذا الباركود مرتبط بمنتج موجود بالفعل.');
+          return;
         }
       }
 
-      // 4. المزامنة الفورية مع السحابة لتأكيد التزامن مع باقي الأجهزة
-      syncManager.syncStore('products').catch(err => console.warn('مزامنة الحذف خلفياً:', err));
+      if (newProduct.price === '' || newProduct.price === null || newProduct.price === undefined || isNaN(parseFloat(newProduct.price)) || parseFloat(newProduct.price) < 0) {
+        notifyValidationError('السعر', 'يرجى إدخال سعر صحيح للمنتج');
+        return;
+      }
 
-      // إرسال إشارة لتحديث نقطة البيع فورياً
+      if (!newProduct.mainCategoryId) {
+        notifyValidationError('المجموعة الرئيسية', 'يرجى اختيار المجموعة الرئيسية للمنتج');
+        return;
+      }
+
+      if (inventoryEnabled) {
+        if (newProduct.stock === '' || isNaN(parseInt(newProduct.stock))) {
+          notifyValidationError('المخزون', 'يرجى إدخال كمية المخزون (إدارة المخزون مفعّلة)');
+          return;
+        }
+        if (parseInt(newProduct.stock) < 0) {
+          notifyValidationError('المخزون', 'المخزون لا يمكن أن يكون سالباً');
+          return;
+        }
+        if (newProduct.minStock === '' || isNaN(parseInt(newProduct.minStock))) {
+          notifyValidationError('الحد الأدنى', 'يرجى إدخال الحد الأدنى للمخزون');
+          return;
+        }
+        if (parseInt(newProduct.minStock) < 0) {
+          notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون سالباً');
+          return;
+        }
+        if (parseInt(newProduct.minStock) > parseInt(newProduct.stock)) {
+          notifyValidationError('الحد الأدنى', 'الحد الأدنى لا يمكن أن يكون أكبر من المخزون الحالي');
+          return;
+        }
+      }
+
+      // استخراج الفئة الرئيسية والفرعية بدقة
+      const mainCatObj = categories.find(c => c && (String(c.id) === String(newProduct.mainCategoryId) || c.name === newProduct.mainCategoryId));
+      const subCatObj = newProduct.subCategoryId ? categories.find(c => c && (String(c.id) === String(newProduct.subCategoryId) || c.name === newProduct.subCategoryId)) : null;
+
+      const finalCategoryName = subCatObj ? subCatObj.name : (mainCatObj ? mainCatObj.name : newProduct.category || '');
+
+      const nowIso = new Date().toISOString();
+      const targetIdStr = String(editingProduct.id);
+
+      const updatedProduct = {
+        ...editingProduct,
+        ...newProduct,
+        id: targetIdStr,
+        name: trimmedName,
+        price: parseFloat(newProduct.price),
+        wholesalePrice: newProduct.wholesalePrice === '' ? 0 : (newProduct.wholesalePrice !== undefined && !isNaN(parseFloat(newProduct.wholesalePrice)) ? parseFloat(newProduct.wholesalePrice) : (editingProduct && editingProduct.wholesalePrice !== undefined ? editingProduct.wholesalePrice : 0)),
+        mainCategoryId: mainCatObj ? (mainCatObj.id || mainCatObj.name) : newProduct.mainCategoryId,
+        subCategoryId: subCatObj ? (subCatObj.id || subCatObj.name) : (newProduct.subCategoryId || null),
+        category: finalCategoryName,
+        stock: newProduct.stock !== '' && newProduct.stock !== undefined && !isNaN(parseInt(newProduct.stock)) ? parseInt(newProduct.stock) : (editingProduct && editingProduct.stock !== undefined ? editingProduct.stock : 0),
+        minStock: newProduct.minStock !== '' && newProduct.minStock !== undefined && !isNaN(parseInt(newProduct.minStock)) ? parseInt(newProduct.minStock) : (editingProduct && editingProduct.minStock !== undefined ? editingProduct.minStock : 0),
+        updated_at: nowIso
+      };
+
+      // مطابقة المعرفات بنص صريح لضمان التحديث في القائمة
+      const updatedProducts = products.map(p => p && String(p.id) === targetIdStr ? updatedProduct : p);
+      setProducts(updatedProducts);
+
+      // 1. التحديث الصريح لـ IndexedDB من خلال syncManager (الجهة الوحيدة المسموح لها بتعيين pending)
+      await syncManager.markPending('products', updatedProduct).catch(err => console.error('خطأ حفظ تعديل المنتج في IDB:', err));
+
+      // 2. الحفظ في LocalStorage وتفريغ الكاش
+      try { localStorage.setItem('products', JSON.stringify(updatedProducts)); } catch (lsErr) { console.warn('LS products warning:', lsErr); }
+      storageOptimizer.clearCache();
+
+      // 3. المزامنة السحابية الفورية بعد التأكد من حفظ الحالة المحلية
+      await syncManager.syncStore('products').catch(err => console.warn('مزامنة التعديل خلفياً:', err));
+
+      // إرسال إشارة لتحديث نقطة البيع والصفحات فورياً
       window.dispatchEvent(new CustomEvent('productsUpdated', {
         detail: {
-          action: 'deleted',
-          product: product,
+          action: 'updated',
+          product: updatedProduct,
           products: updatedProducts
         }
       }));
 
       // نشر حدث تغيير المنتجات
-      publish(EVENTS.PRODUCTS_CHANGED, {
-        type: 'delete',
-        productId: targetIdStr,
-        products: updatedProducts
-      });
+      try {
+        publish(EVENTS.PRODUCTS_CHANGED, {
+          type: 'update',
+          product: updatedProduct,
+          products: updatedProducts
+        });
+      } catch (_) {}
 
-      // إشعار نجاح الحذف
-      if (product) notifyProductDeleted(product.name);
+      setEditingProduct(null);
+      setNewProduct({
+        name: '',
+        price: '',
+        category: '',
+        mainCategoryId: '',
+        subCategoryId: '',
+        stock: '',
+        minStock: '',
+        barcode: '',
+        supplierCode: '',
+        wholesalePrice: '',
+        customColor: ''
+      });
+      setShowAddModal(false);
+
+      // إشعار نجاح التحديث
+      notifyProductUpdated(updatedProduct.name);
+    } catch (err) {
+      console.error('❌ [Products] handleUpdateProduct error:', err);
+      notifyError('تحديث المنتج', 'تعذر حفظ تعديلات المنتج، يرجى المحاولة مرة أخرى');
+    }
+  };
+
+  const handleDeleteProduct = async (id) => {
+    try {
+      const targetIdStr = String(id);
+      const product = products.find(p => p && String(p.id) === targetIdStr);
+      if (window.confirm('هل أنت متأكد من حذف هذا المنتج؟')) {
+        const updatedProducts = products.filter(p => p && String(p.id) !== targetIdStr);
+        setProducts(updatedProducts);
+
+        // 1. تسجيل شاهد الحذف وسجل الحذف محلياً وسحابياً فوراً
+        syncManager.addDeletedTombstone('products', targetIdStr);
+        await databaseManager.delete('products', targetIdStr).catch(err => console.error('IDB delete product error:', err));
+
+        // 2. الحفظ في LocalStorage وتفريغ الكاش
+        try { localStorage.setItem('products', JSON.stringify(updatedProducts)); } catch (lsErr) { console.warn('LS products warning:', lsErr); }
+        storageOptimizer.clearCache();
+
+        // 3. الحذف المباشر الصريح من سحابة Supabase للتأكد من التنفيذ الفوري
+        if (isKeysConfigured && supabase) {
+          try {
+            await supabase.from('products').delete().eq('id', targetIdStr);
+            await databaseManager.deletePhysical('products', targetIdStr).catch(() => {});
+          } catch (cloudErr) {
+            console.warn('⚠️ [Products] Direct cloud delete warning:', cloudErr);
+          }
+        }
+
+        // 4. المزامنة الفورية مع السحابة لتأكيد التزامن مع باقي الأجهزة
+        syncManager.syncStore('products').catch(err => console.warn('مزامنة الحذف خلفياً:', err));
+
+        // إرسال إشارة لتحديث نقطة البيع فورياً
+        window.dispatchEvent(new CustomEvent('productsUpdated', {
+          detail: {
+            action: 'deleted',
+            product: product,
+            products: updatedProducts
+          }
+        }));
+
+        // نشر حدث تغيير المنتجات
+        try {
+          publish(EVENTS.PRODUCTS_CHANGED, {
+            type: 'delete',
+            productId: targetIdStr,
+            products: updatedProducts
+          });
+        } catch (_) {}
+
+        // إشعار نجاح الحذف
+        if (product) notifyProductDeleted(product.name);
+      }
+    } catch (err) {
+      console.error('❌ [Products] handleDeleteProduct error:', err);
+      notifyError('حذف المنتج', 'تعذر حذف المنتج، يرجى المحاولة مرة أخرى');
     }
   };
 
@@ -2068,8 +2286,27 @@ const Products = () => {
     };
   }, []);
 
+  if (!hasProductsAccess) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-purple-50 to-blue-50 flex items-center justify-center" dir="rtl">
+        <div className="glass-card p-8 text-center max-w-md mx-4">
+          <div className="w-20 h-20 bg-red-100 rounded-full mx-auto mb-6 flex items-center justify-center">
+            <Shield className="h-10 w-10 text-red-600" />
+          </div>
+          <h2 className="text-2xl font-bold text-slate-800 mb-4">غير مصرح لك</h2>
+          <p className="text-slate-600 mb-6">
+            ليس لديك صلاحية للوصول إلى صفحة المنتجات. يرجى التواصل مع المدير.
+          </p>
+          <div className="text-sm text-slate-500">
+            دورك الحالي: {user?.role === 'admin' ? 'مدير عام' : user?.role === 'manager' ? 'مدير' : 'كاشير'}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen relative overflow-hidden">
+    <div className="min-h-screen relative overflow-hidden" dir="rtl">
       {/* Background Animation */}
       <div className="absolute inset-0 overflow-hidden">
         <div className="absolute -top-40 -right-40 w-96 h-96 bg-purple-500 rounded-full mix-blend-multiply filter blur-3xl opacity-5 animate-float"></div>
@@ -2201,11 +2438,11 @@ const Products = () => {
                 <p className="text-xs font-medium text-slate-600 mb-1 uppercase tracking-wide">إجمالي المنتجات</p>
                 <p className="text-lg md:text-xl lg:text-2xl font-bold text-slate-800 mb-2">{products.length}</p>
                 <div className="flex items-center text-xs">
-                  <span className="text-blue-300 font-medium">منتجات متاحة</span>
+                  <span className="text-blue-700 font-semibold">منتجات متاحة</span>
                 </div>
               </div>
               <div className="p-2 md:p-3 lg:p-4 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-xl md:rounded-2xl shadow-lg">
-                <Package className="h-4 w-4 md:h-5 md:w-5 lg:h-6 lg:w-6 text-slate-800" />
+                <Package className="h-4 w-4 md:h-5 md:w-5 lg:h-6 lg:w-6 text-white" />
               </div>
             </div>
           </div>
@@ -2215,14 +2452,14 @@ const Products = () => {
               <div className="flex-1">
                 <p className="text-xs font-medium text-slate-600 mb-1 uppercase tracking-wide">قيمة المخزون</p>
                 <p className="text-lg md:text-xl lg:text-2xl font-bold text-slate-800 mb-2">
-                  ${products.reduce((total, p) => safeMath.add(total, safeMath.multiply(p.price, p.stock)), 0).toLocaleString('en-US')}
+                  {products.reduce((total, p) => safeMath.add(total, safeMath.multiply(p.price, p.stock)), 0).toLocaleString('en-US')} ج.م
                 </p>
                 <div className="flex items-center text-xs">
-                  <span className="text-green-300 font-medium">قيمة المخزون</span>
+                  <span className="text-emerald-700 font-semibold">قيمة المخزون</span>
                 </div>
               </div>
               <div className="p-2 md:p-3 lg:p-4 bg-gradient-to-r from-green-500 to-emerald-500 rounded-xl md:rounded-2xl shadow-lg">
-                <Tag className="h-4 w-4 md:h-5 md:w-5 lg:h-6 lg:w-6 text-slate-800" />
+                <Tag className="h-4 w-4 md:h-5 md:w-5 lg:h-6 lg:w-6 text-white" />
               </div>
             </div>
           </div>
@@ -2310,83 +2547,16 @@ const Products = () => {
             </div>
 
             <button
-              onClick={async (e) => {
+              onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 if (selectedCategory === 'الكل' || !selectedCategory) { return; }
-                const newName = window.prompt('أدخل اسم الفئة الجديد', selectedCategory);
-                if (!newName || newName.trim() === '' || newName === selectedCategory) return;
-                if (categories.some(c => c.name === newName)) { notifyDuplicateError(newName, 'فئة'); return; }
-                
-                const catToEdit = categories.find(c => c.name === selectedCategory);
-                if (!catToEdit) return;
-                const catIdStr = String(catToEdit.id || catToEdit.name);
-                const isMainCat = !catToEdit.parentId;
-
-                const nowIso = new Date().toISOString();
-                const updatedCategoryObj = {
-                  ...catToEdit,
-                  id: catIdStr,
-                  name: newName,
-                  updated_at: nowIso
-                };
-
-                const updatedCategories = categories.map(c => {
-                  if (c.name === selectedCategory || String(c.id) === catIdStr) {
-                    return updatedCategoryObj;
-                  }
-                  if (isMainCat && (String(c.parentId) === catIdStr || c.parentId === selectedCategory)) {
-                    return { ...c, parentId: newName, updated_at: nowIso };
-                  }
-                  return c;
+                soundManager.play('openWindow');
+                setRenameCategoryModal({
+                  isOpen: true,
+                  oldName: selectedCategory,
+                  newName: selectedCategory
                 });
-                setCategories(updatedCategories);
-                
-                await syncManager.markPending('categories', updatedCategoryObj);
-                localStorage.setItem('productCategories', JSON.stringify(updatedCategories));
-
-                const updatedProductsLocal = await Promise.all(products.map(async p => {
-                  const isProductInMain = isMainCat && (String(p.mainCategoryId) === catIdStr || p.mainCategoryId === selectedCategory || p.category === selectedCategory);
-                  const isProductInSub = !isMainCat && (String(p.subCategoryId) === catIdStr || p.subCategoryId === selectedCategory || p.category === selectedCategory);
-
-                  if (isProductInMain || isProductInSub) {
-                    const up = { 
-                      ...p, 
-                      category: !isMainCat ? newName : (p.category === selectedCategory ? newName : p.category),
-                      mainCategoryId: isMainCat ? (p.mainCategoryId ? (String(p.mainCategoryId) === catIdStr ? catIdStr : newName) : newName) : p.mainCategoryId,
-                      updated_at: nowIso 
-                    };
-                    await syncManager.markPending('products', up).catch(err => console.error('خطأ تحديث منتج تكتيكي:', err));
-                    return up;
-                  }
-                  return p;
-                }));
-
-                setProducts(updatedProductsLocal);
-                localStorage.setItem('products', JSON.stringify(updatedProductsLocal));
-                storageOptimizer.clearCache();
-
-                syncManager.syncStore('categories').catch(err => console.warn('مزامنة الفئات خلفياً:', err));
-                syncManager.syncStore('products').catch(err => console.warn('مزامنة المنتجات خلفياً:', err));
-
-                try { publish(EVENTS.CATEGORIES_CHANGED, { type: 'update', from: selectedCategory, to: newName, categories: updatedCategories }); } catch (_) { }
-                try { publish(EVENTS.PRODUCTS_CHANGED, { type: 'bulk_update_category', from: selectedCategory, to: newName }); } catch (_) { }
-
-                window.dispatchEvent(new CustomEvent('categoriesUpdated', {
-                  detail: {
-                    action: 'updated',
-                    oldCategory: selectedCategory,
-                    newCategory: newName,
-                    categories: updatedCategories
-                  }
-                }));
-
-                notifyCategoryUpdated(selectedCategory, newName);
-                if (isMainCat) {
-                  setSelectedMainCategory(newName);
-                } else {
-                  setSelectedSubCategory(newName);
-                }
               }}
               disabled={selectedCategory === 'الكل' || !selectedCategory}
               className={`btn-primary flex items-center px-4 md:px-6 py-3 md:py-4 text-sm md:text-base font-semibold min-h-[50px] cursor-pointer ${selectedCategory === 'الكل' || !selectedCategory ? 'opacity-50 cursor-not-allowed' : ''}`}
@@ -2444,23 +2614,37 @@ const Products = () => {
                 setProducts(remainingProducts);
 
                 for (const p of productsToDelete) {
-                  await databaseManager.delete('products', String(p.id));
+                  const pIdStr = String(p.id);
+                  syncManager.addDeletedTombstone('products', pIdStr);
+                  await databaseManager.delete('products', pIdStr).catch(() => {});
+                  if (isKeysConfigured && supabase) {
+                    try { await supabase.from('products').delete().eq('id', pIdStr); } catch (_) {}
+                  }
                 }
-                localStorage.setItem('products', JSON.stringify(remainingProducts));
+                try { localStorage.setItem('products', JSON.stringify(remainingProducts)); } catch (_) {}
                 try { publish(EVENTS.PRODUCTS_CHANGED, { type: 'bulk_delete_by_category', categoryName: selectedCategory, products: remainingProducts }); } catch (_) { }
 
                 // 2. حذف الفئات والفرعيات صراحة من IndexedDB وإعداد الشواهد
                 const deleteCatIdsSet = new Set([catIdStr, ...subCatsToDelete.map(s => String(s.id || s.name))]);
                 const deleteCatNamesSet = new Set([selectedCategory, ...subCatsToDelete.map(s => s.name)]);
                 
-                const updatedCategories = categories.filter(c => !deleteCatIdsSet.has(String(c.id)) && !deleteCatNamesSet.has(c.name));
+                const updatedCategories = categories.filter(c => c && !deleteCatIdsSet.has(String(c.id)) && !deleteCatNamesSet.has(c.name));
                 setCategories(updatedCategories);
                 
-                await databaseManager.delete('categories', catIdStr);
-                for (const sub of subCatsToDelete) {
-                  await databaseManager.delete('categories', String(sub.id || sub.name));
+                syncManager.addDeletedTombstone('categories', catIdStr);
+                await databaseManager.delete('categories', catIdStr).catch(() => {});
+                if (isKeysConfigured && supabase) {
+                  try { await supabase.from('categories').delete().eq('id', catIdStr); } catch (_) {}
                 }
-                localStorage.setItem('productCategories', JSON.stringify(updatedCategories));
+                for (const sub of subCatsToDelete) {
+                  const subIdStr = String(sub.id || sub.name);
+                  syncManager.addDeletedTombstone('categories', subIdStr);
+                  await databaseManager.delete('categories', subIdStr).catch(() => {});
+                  if (isKeysConfigured && supabase) {
+                    try { await supabase.from('categories').delete().eq('id', subIdStr); } catch (_) {}
+                  }
+                }
+                try { localStorage.setItem('productCategories', JSON.stringify(updatedCategories)); } catch (_) {}
                 storageOptimizer.clearCache();
 
                 // 3. المزامنة الفورية للسحابة لإرسال أوامر DELETE النهائية
@@ -2478,7 +2662,7 @@ const Products = () => {
                 }
               }}
               disabled={selectedCategory === 'الكل' || !selectedCategory}
-              className={`bg-gradient-to-r from-red-600 to-pink-600 text-slate-800 px-4 md:px-6 py-3 md:py-4 rounded-2xl md:rounded-3xl hover:from-red-700 hover:to-pink-700 transition-all duration-300 flex items-center text-sm md:text-base font-semibold shadow-lg min-h-[50px] cursor-pointer ${selectedCategory === 'الكل' || !selectedCategory ? 'opacity-50 cursor-not-allowed' : ''}`}
+              className={`bg-gradient-to-r from-red-600 to-pink-600 text-white px-4 md:px-6 py-3 md:py-4 rounded-2xl md:rounded-3xl hover:from-red-700 hover:to-pink-700 transition-all duration-300 flex items-center text-sm md:text-base font-semibold shadow-lg min-h-[50px] cursor-pointer ${selectedCategory === 'الكل' || !selectedCategory ? 'opacity-50 cursor-not-allowed' : ''}`}
               style={{
                 pointerEvents: selectedCategory === 'الكل' || !selectedCategory ? 'none' : 'auto',
                 zIndex: 10,
@@ -2572,18 +2756,18 @@ const Products = () => {
                               </div>
                             </div>
                       </td>
-                      <td className="px-4 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm md:text-base text-slate-800 font-semibold">${product.price}</td>
+                      <td className="px-4 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm md:text-base text-slate-800 font-semibold">{Number(product.price || 0).toLocaleString('en-US')} ج.م</td>
                       <td className="px-4 md:px-6 py-3 md:py-4 whitespace-nowrap">
                         <span className={`inline-flex px-2 md:px-3 py-1 md:py-2 text-xs md:text-sm font-semibold rounded-full ${
-                          !inventoryEnabled ? 'bg-slate-500/20 text-slate-400 border border-slate-500/30'
+                          !inventoryEnabled ? 'bg-slate-100 text-slate-600 border border-slate-300'
                           : product.stock <= product.minStock
-                          ? 'bg-red-500 bg-opacity-20 text-red-300 border border-red-500 border-opacity-30'
-                          : 'bg-green-500 bg-opacity-20 text-green-300 border border-green-500 border-opacity-30'
+                          ? 'bg-red-100 text-red-700 border border-red-300'
+                          : 'bg-green-100 text-green-700 border border-green-300'
                           }`}>
                           {!inventoryEnabled ? '0' : product.stock}
                         </span>
                       </td>
-                      <td className="px-4 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm md:text-base text-blue-300 font-medium">{getProductCategoryDisplay(product)}</td>
+                      <td className="px-4 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm md:text-base text-blue-700 font-semibold">{getProductCategoryDisplay(product)}</td>
                       <td className="px-4 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm font-medium">
                         <div className="flex space-x-2 md:space-x-3">
                           <button
@@ -2632,10 +2816,10 @@ const Products = () => {
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  // حفظ موضع الـ scroll الحالي قبل إضافة المنتجات الجديدة
+                  // حفظ موضع الـ scroll الحالي من حاوية المحتوى الرئيسية (وليس القائمة الجانبية)
                   const scrollY = window.scrollY;
                   const scrollContainer = e.currentTarget.closest('[data-scroll-container]') ||
-                    document.querySelector('.overflow-y-auto') ||
+                    e.currentTarget.closest('.overflow-y-auto') ||
                     document.querySelector('[style*="overflow"]');
                   const containerScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
                   setVisibleCount(prev => prev + 100);
@@ -2677,159 +2861,6 @@ const Products = () => {
           </div>
         )}
 
-        {/* Temporary Runtime Debug Panel for Reorder Verification */}
-        {dragState.isDragging && (
-          <div className="fixed bottom-4 left-4 z-[999999] bg-slate-900/90 text-white text-xs p-3 rounded-lg shadow-2xl border border-slate-700 font-mono space-y-1 pointer-events-none max-w-xs select-none">
-            <div className="text-emerald-400 font-bold border-b border-slate-700 pb-1">
-              🐞 [DRAG HIT TEST DEBUG]
-            </div>
-            <div>Pointer: ({dragState.pointerPos.x}, {dragState.pointerPos.y})</div>
-            <div>Hit Stage: <span className="text-yellow-300 font-bold">{dragState.hitStage || 'GAP'}</span></div>
-            <div>Target Card: <span className="text-emerald-300 font-bold">{dragState.targetProductName || 'None'}</span></div>
-            <div>Target ID: {dragState.targetProductId || 'N/A'}</div>
-            <div>Target Index: {dragState.targetIndex}</div>
-            <div>Side: <span className="text-blue-300 font-bold">{dragState.targetPositionSide || 'BEFORE'}</span></div>
-            <div>Dragged Item: {displayedProducts[dragState.draggedIndex]?.name}</div>
-          </div>
-        )}
-
-
-        {/* نافذة إضافة فئة جديدة */}
-        {showAddCategoryModal && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-xl p-6 w-full max-w-md">
-              <div className="flex items-center justify-between mb-6">
-                <h3 className="text-lg font-bold text-slate-800">إضافة فئة جديدة</h3>
-                <button
-                  onClick={() => {
-                    setShowAddCategoryModal(false);
-                    setNewCategory({ name: '', description: '' });
-                  }}
-                  className="text-slate-500 hover:text-slate-800 transition-colors"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-2">
-                    اسم الفئة *
-                  </label>
-                  <input
-                    type="text"
-                    value={newCategory.name}
-                    onChange={(e) => setNewCategory({ ...newCategory, name: e.target.value })}
-                    className="input-modern w-full"
-                    placeholder="أدخل اسم الفئة"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-2">
-                    وصف الفئة
-                  </label>
-                  <textarea
-                    value={newCategory.description}
-                    onChange={(e) => setNewCategory({ ...newCategory, description: e.target.value })}
-                    className="input-modern w-full h-20 resize-none"
-                    placeholder="وصف مختصر للفئة"
-                  />
-                </div>
-
-                {/* معاينة الفئة */}
-                <div className="bg-gray-700 rounded-lg p-4">
-                  <h4 className="text-sm font-medium text-slate-600 mb-2">معاينة الفئة:</h4>
-                  <div className="flex items-center space-x-2">
-                    <span className="text-slate-800 font-medium">
-                      {newCategory.name || 'اسم الفئة'}
-                    </span>
-                  </div>
-                  {newCategory.description && (
-                    <p className="text-sm text-slate-500 mt-1">{newCategory.description}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex justify-end space-x-3 mt-6">
-                <button
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setShowAddCategoryModal(false);
-                    setNewCategory({ name: '', description: '' });
-                  }}
-                  className="px-4 py-2 text-slate-600 hover:text-slate-800 transition-colors min-h-[40px] cursor-pointer"
-                  style={{
-                    pointerEvents: 'auto',
-                    zIndex: 10,
-                    position: 'relative'
-                  }}
-                >
-                  إلغاء
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    handleAddCategory();
-                  }}
-                  className="px-6 py-2 bg-gradient-to-r from-purple-600 to-purple-500 hover:from-purple-700 hover:to-purple-600 text-slate-800 rounded-lg transition-all min-h-[40px] cursor-pointer"
-                  style={{
-                    pointerEvents: 'auto',
-                    zIndex: 10,
-                    position: 'relative'
-                  }}
-                >
-                  إضافة الفئة
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Image Modal */}
-        {showImageModal && selectedImage && (
-          <div className="fixed inset-0 bg-black bg-opacity-80 flex items-center justify-center z-50 backdrop-blur-sm">
-            <div className="glass-card p-6 w-full max-w-2xl mx-4 animate-fadeInUp">
-              <div className="flex justify-between items-center mb-4">
-                <h2 className="text-xl font-bold text-slate-800">صورة المنتج</h2>
-                <button
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    closeImageModal();
-                  }}
-                  className="p-2 bg-gray-600 rounded-full hover:bg-slate-200 transition-colors duration-300 min-w-[40px] min-h-[40px] cursor-pointer"
-                  style={{
-                    pointerEvents: 'auto',
-                    zIndex: 10,
-                    position: 'relative'
-                  }}
-                >
-                  <X className="h-5 w-5 text-slate-800" />
-                </button>
-              </div>
-
-              <div className="text-center">
-                {productImages[selectedImage] ? (
-                  <img
-                    src={productImages[selectedImage]}
-                    alt="صورة المنتج"
-                    className="max-w-full max-h-96 mx-auto rounded-lg shadow-lg"
-                  />
-                ) : (
-                  <img
-                    src={ImageManager.getDefaultImage(products.find(p => p.id === selectedImage)?.category || 'إكسسوارات')}
-                    alt="صورة المنتج الافتراضية"
-                    className="max-w-full max-h-96 mx-auto rounded-lg shadow-lg"
-                  />
-                )}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Add/Edit Product Modal - خارج الكارد الرئيسي تماماً */}
@@ -2959,14 +2990,19 @@ const Products = () => {
                   style={{ backgroundColor: '#1e293b', color: '#f1f5f9' }}
                 >
                   <option value="" style={{ backgroundColor: '#1e293b', color: '#f1f5f9' }}>-- بدون (مجموعة رئيسية فقط) --</option>
-                  {categories
-                    .filter(c => String(c.parentId) === String(newProduct.mainCategoryId))
-                    .map((subCat, idx) => (
-                      <option key={`${subCat.id || subCat.name}-${idx}`} value={subCat.id || subCat.name} style={{ backgroundColor: '#1e293b', color: '#f1f5f9' }}>
-                        {subCat.name}
-                      </option>
-                    ))
-                  }
+                  {(() => {
+                    const selectedMainObj = categories.find(c => c && (String(c.id) === String(newProduct.mainCategoryId) || c.name === newProduct.mainCategoryId));
+                    return categories
+                      .filter(c => c && c.parentId && (
+                        String(c.parentId) === String(newProduct.mainCategoryId) ||
+                        (selectedMainObj && (String(c.parentId) === String(selectedMainObj.id) || c.parentId === selectedMainObj.name))
+                      ))
+                      .map((subCat, idx) => (
+                        <option key={`${subCat.id || subCat.name}-${idx}`} value={subCat.id || subCat.name} style={{ backgroundColor: '#1e293b', color: '#f1f5f9' }}>
+                          {subCat.name}
+                        </option>
+                      ));
+                  })()}
                 </select>
               </div>
 
@@ -3062,11 +3098,14 @@ const Products = () => {
                   setNewProduct({
                     name: '',
                     price: '',
-                    category: categories.length > 0 ? categories[0].name : 'نايلون بيور',
+                    category: '',
+                    mainCategoryId: '',
+                    subCategoryId: '',
                     stock: '',
                     minStock: '',
                     barcode: '',
                     supplierCode: '',
+                    wholesalePrice: '',
                     customColor: ''
                   });
                 }}
@@ -3396,7 +3435,7 @@ const Products = () => {
                                 {item.product ? (
                                   <div className="flex flex-col">
                                     <span>{item.product.name}</span>
-                                    <span className="text-[10px] text-slate-500 font-mono">الفئة: {item.product.category}</span>
+                                    <span className="text-[10px] text-slate-500 font-mono">الفئة: {getProductCategoryDisplay(item.product)}</span>
                                   </div>
                                 ) : (
                                   <span className="text-slate-500 italic">غير مسجل بالنظام</span>
@@ -3406,8 +3445,8 @@ const Products = () => {
                                 <td className="p-3 text-center font-bold">
                                   {item.product ? (
                                     <>
-                                      <span className="text-slate-500 line-through text-xs ml-1.5">{item.oldPrice.toFixed(2)}</span>
-                                      <span className="text-emerald-400">{item.newPrice.toFixed(2)} جنيه</span>
+                                      <span className="text-slate-500 line-through text-xs ml-1.5">{Number(item.oldPrice || 0).toFixed(2)}</span>
+                                      <span className="text-emerald-400">{Number(item.newPrice || 0).toFixed(2)} جنيه</span>
                                     </>
                                   ) : (
                                     <span className="text-slate-600">—</span>
@@ -3506,7 +3545,7 @@ const Products = () => {
             }}
           >
             <div className="flex justify-between items-center mb-4">
-              <h2 className="text-xl font-bold text-slate-800">صورة المنتج</h2>
+              <h2 className="text-xl font-bold text-white">صورة المنتج</h2>
               <button
                 onClick={(e) => {
                   e.preventDefault();
@@ -3514,9 +3553,9 @@ const Products = () => {
                   soundManager.play('closeWindow');
                   closeImageModal();
                 }}
-                className="p-2 bg-gray-600 rounded-full hover:bg-slate-200 transition-colors duration-300 min-w-[40px] min-h-[40px] cursor-pointer"
+                className="p-2 bg-slate-700 rounded-full hover:bg-slate-600 transition-colors duration-300 min-w-[40px] min-h-[40px] cursor-pointer"
               >
-                <X className="h-5 w-5 text-slate-800" />
+                <X className="h-5 w-5 text-white" />
               </button>
             </div>
 
@@ -3563,11 +3602,89 @@ const Products = () => {
               mainCategoryId: mainCat ? (mainCat.id || mainCat.name) : '',
               subCategoryId: subCat ? (subCat.id || subCat.name) : '',
               stock: '',
-              minStock: ''
+              minStock: '',
+              barcode: '',
+              supplierCode: '',
+              wholesalePrice: '',
+              customColor: ''
             });
             setShowAddModal(true);
           }}
         />
+      )}
+
+      {/* نافذة تعديل اسم الفئة (داخلية عبر Portal بدلاً من window.prompt غير المدعوم في Electron) */}
+      {renameCategoryModal.isOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/60 backdrop-blur-[2px] p-4"
+          style={{ direction: 'rtl' }}
+          onClick={() => setRenameCategoryModal({ isOpen: false, oldName: '', newName: '' })}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 w-full max-w-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center">
+                  <Edit className="h-4 w-4 text-blue-600" />
+                </div>
+                <h3 className="text-lg font-extrabold text-slate-800">تعديل اسم الفئة</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenameCategoryModal({ isOpen: false, oldName: '', newName: '' })}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 mb-3">
+              الاسم الحالي: <strong className="text-slate-700">{renameCategoryModal.oldName}</strong>
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={renameCategoryModal.newName}
+              onChange={(e) => setRenameCategoryModal(prev => ({ ...prev, newName: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  soundManager.play('save');
+                  handleConfirmRenameCategory();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setRenameCategoryModal({ isOpen: false, oldName: '', newName: '' });
+                }
+              }}
+              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-slate-800 font-bold text-base focus:border-blue-500 focus:outline-none mb-5"
+              placeholder="أدخل اسم الفئة الجديد"
+            />
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.play('closeWindow');
+                  setRenameCategoryModal({ isOpen: false, oldName: '', newName: '' });
+                }}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.play('save');
+                  handleConfirmRenameCategory();
+                }}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition-colors cursor-pointer"
+              >
+                حفظ الاسم الجديد
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

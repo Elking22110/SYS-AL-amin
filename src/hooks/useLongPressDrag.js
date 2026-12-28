@@ -32,7 +32,7 @@ export function useLongPressDrag({
     targetIndex: null,
     pointerPos: { x: 0, y: 0 },
     grabOffset: { x: 0, y: 0 },
-    cardDimensions: { width: 180, height: 110 },
+    cardDimensions: { width: 180, height: 205 },
     isOverValid: false
   });
 
@@ -41,7 +41,7 @@ export function useLongPressDrag({
   const autoScrollRafRef = useRef(null);
   const startPosRef = useRef({ x: 0, y: 0 });
   const pointerOffsetRef = useRef({ x: 0, y: 0 });
-  const cardDimensionsRef = useRef({ width: 180, height: 110 });
+  const cardDimensionsRef = useRef({ width: 180, height: 205 });
   const activeItemRef = useRef(null);
   const activeIndexRef = useRef(null);
   const activeTargetElRef = useRef(null);
@@ -55,7 +55,7 @@ export function useLongPressDrag({
   const clearSuppressTimeoutRef = useRef(null);
 
   const shouldSuppressClick = useCallback(() => {
-    return dragState.isDragging || suppressNextClickRef.current || didDragRef.current;
+    return dragState.isDragging;
   }, [dragState.isDragging]);
 
   const triggerClickSuppression = useCallback(() => {
@@ -65,7 +65,7 @@ export function useLongPressDrag({
     clearSuppressTimeoutRef.current = setTimeout(() => {
       suppressNextClickRef.current = false;
       didDragRef.current = false;
-    }, 250);
+    }, 150);
   }, []);
 
   const cancelDrag = useCallback(() => {
@@ -81,6 +81,13 @@ export function useLongPressDrag({
       cancelAnimationFrame(autoScrollRafRef.current);
       autoScrollRafRef.current = null;
     }
+    if (clearSuppressTimeoutRef.current) {
+      clearTimeout(clearSuppressTimeoutRef.current);
+      clearSuppressTimeoutRef.current = null;
+    }
+    suppressNextClickRef.current = false;
+    didDragRef.current = false;
+
     if (activeTargetElRef.current) {
       try {
         if (activeTargetElRef.current.releasePointerCapture && activeTargetElRef.current.__pointerId !== undefined) {
@@ -97,7 +104,7 @@ export function useLongPressDrag({
       targetIndex: null,
       pointerPos: { x: 0, y: 0 },
       grabOffset: { x: 0, y: 0 },
-      cardDimensions: { width: 180, height: 110 },
+      cardDimensions: { width: 180, height: 205 },
       isOverValid: false
     });
     activeItemRef.current = null;
@@ -425,7 +432,7 @@ export function useLongPressDrag({
 
     cardDimensionsRef.current = {
       width: rect.width || 180,
-      height: rect.height || 110
+      height: rect.height || 205
     };
 
     startPosRef.current = { x: e.clientX, y: e.clientY };
@@ -523,23 +530,66 @@ export function useLongPressDrag({
     }
   }, [dragState.isDragging, dragState.isOverValid, dragState.targetIndex, evaluateTargetAtPosition, onReorder, cancelDrag, triggerClickSuppression]);
 
-  // Global window listeners for cancellation
+  // Failsafe auto-cancel if dragging remains active for > 10 seconds without dropping
   useEffect(() => {
+    if (!dragState.isDragging) return;
+    const safetyTimer = setTimeout(() => {
+      console.warn('[useLongPressDrag] Safety timeout: cancelling stuck drag');
+      cancelDrag();
+    }, 10000);
+    return () => clearTimeout(safetyTimer);
+  }, [dragState.isDragging, cancelDrag]);
+
+  // Global window listeners for pointerup, pointermove, cancellation
+  useEffect(() => {
+    const handleGlobalPointerUp = (e) => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (dragState.isDragging) {
+        handlePointerUp(e);
+      } else {
+        cancelDrag();
+      }
+    };
+
+    const handleGlobalPointerMove = (e) => {
+      if (timerRef.current && !dragState.isDragging) {
+        const dx = Math.abs(e.clientX - startPosRef.current.x);
+        const dy = Math.abs(e.clientY - startPosRef.current.y);
+        if (dx > 10 || dy > 10) {
+          clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+      }
+    };
+
     const handleGlobalCancel = () => {
       if (dragState.isDragging) {
         triggerClickSuppression();
       }
       cancelDrag();
     };
-    window.addEventListener('pointercancel', handleGlobalCancel);
-    window.addEventListener('touchcancel', handleGlobalCancel);
+
+    window.addEventListener('pointerup', handleGlobalPointerUp, true);
+    window.addEventListener('mouseup', handleGlobalPointerUp, true);
+    window.addEventListener('touchend', handleGlobalPointerUp, true);
+    window.addEventListener('pointermove', handleGlobalPointerMove, true);
+    window.addEventListener('pointercancel', handleGlobalCancel, true);
+    window.addEventListener('touchcancel', handleGlobalCancel, true);
     window.addEventListener('blur', handleGlobalCancel);
+
     return () => {
-      window.removeEventListener('pointercancel', handleGlobalCancel);
-      window.removeEventListener('touchcancel', handleGlobalCancel);
+      window.removeEventListener('pointerup', handleGlobalPointerUp, true);
+      window.removeEventListener('mouseup', handleGlobalPointerUp, true);
+      window.removeEventListener('touchend', handleGlobalPointerUp, true);
+      window.removeEventListener('pointermove', handleGlobalPointerMove, true);
+      window.removeEventListener('pointercancel', handleGlobalCancel, true);
+      window.removeEventListener('touchcancel', handleGlobalCancel, true);
       window.removeEventListener('blur', handleGlobalCancel);
     };
-  }, [dragState.isDragging, cancelDrag, triggerClickSuppression]);
+  }, [dragState.isDragging, handlePointerUp, cancelDrag, triggerClickSuppression]);
 
   return {
     dragState,

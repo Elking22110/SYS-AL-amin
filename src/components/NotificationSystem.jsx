@@ -46,26 +46,8 @@ const NotificationContext = createContext();
 // مكون الإشعار الفردي
 const NotificationItem = ({ notification, onRemove }) => {
   const [isVisible, setIsVisible] = useState(true);
-  const [progress, setProgress] = useState(100);
-
-  // تأثير الظهور والاختفاء
-  useEffect(() => {
-    if (notification.autoRemove) {
-      const interval = setInterval(() => {
-        setProgress(prev => {
-          const newProgress = prev - (100 / (notification.duration / 100));
-          if (newProgress <= 0) {
-            setIsVisible(false);
-            setTimeout(() => onRemove(notification.id), 300);
-            clearInterval(interval);
-          }
-          return newProgress;
-        });
-      }, 100);
-
-      return () => clearInterval(interval);
-    }
-  }, [notification.autoRemove, notification.duration, notification.id, onRemove]);
+  // ⚡ شريط التقدم أصبح أنيميشن CSS (notifProgress) بدل تحديث الحالة كل 100ms،
+  // والإزالة التلقائية تتم من NotificationProvider بعد انتهاء المدة.
 
   const getIcon = () => {
     switch (notification.type) {
@@ -153,12 +135,16 @@ const NotificationItem = ({ notification, onRemove }) => {
               <div className="mt-3">
                 <div className="w-full bg-gray-700 rounded-full h-1.5">
                   <div
-                    className={`h-1.5 rounded-full transition-all duration-100 ${notification.type === NOTIFICATION_TYPES.SUCCESS ? 'bg-green-500' :
+                    className={`h-1.5 rounded-full ${notification.type === NOTIFICATION_TYPES.SUCCESS ? 'bg-green-500' :
                       notification.type === NOTIFICATION_TYPES.ERROR ? 'bg-red-500' :
                         notification.type === NOTIFICATION_TYPES.WARNING ? 'bg-yellow-500' :
                           'bg-blue-500'
                       }`}
-                    style={{ width: `${progress}%` }}
+                    style={{
+                      width: '100%',
+                      transformOrigin: 'right',
+                      animation: `notifProgress ${notification.duration}ms linear forwards`
+                    }}
                   ></div>
                 </div>
               </div>
@@ -212,7 +198,8 @@ export const NotificationProvider = ({ children }) => {
       ...notification
     };
 
-    setNotifications(prev => [newNotification, ...prev]);
+    // ⚡ أقصى 4 إشعارات في نفس الوقت لتجنب تراكم الإشعارات وتهنيج الواجهة
+    setNotifications(prev => [newNotification, ...prev].slice(0, 4));
 
     // إزالة تلقائية للإشعار
     if (newNotification.autoRemove) {
@@ -233,6 +220,22 @@ export const NotificationProvider = ({ children }) => {
   const clearAllNotifications = useCallback(() => {
     // لا نحتاج هذه الوظيفة للإشعارات المؤقتة
   }, []);
+
+  // الاستماع للأحداث العامة لتنبيهات النظام الآمنة (بديل alert)
+  useEffect(() => {
+    const handleAppNotification = (e) => {
+      if (e?.detail) {
+        addNotification({
+          type: e.detail.type || NOTIFICATION_TYPES.INFO,
+          title: e.detail.title || 'تنبيه النظام',
+          message: e.detail.message || '',
+          duration: e.detail.duration || 4500
+        });
+      }
+    };
+    window.addEventListener('appNotification', handleAppNotification);
+    return () => window.removeEventListener('appNotification', handleAppNotification);
+  }, [addNotification]);
 
   // إشعارات مخصصة للعمليات المختلفة
   const notifyProductAdded = useCallback((productName) => {

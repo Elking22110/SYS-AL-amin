@@ -3,8 +3,8 @@ import { useAuth } from './AuthProvider';
 import { User, Lock, Eye, EyeOff, Loader2, Shield, Key, AlertCircle, CheckCircle } from 'lucide-react';
 
 const LoginForm = () => {
-  const { login, loading } = useAuth();
-  const [formData, setFormData] = useState({ username: 'admin', password: 'admin' });
+  const { login, loginLoading: loading } = useAuth();
+  const [formData, setFormData] = useState({ username: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');

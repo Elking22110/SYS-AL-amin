@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Plus, Search, Trash2, Edit, X, Filter, FileText, Check, DollarSign } from 'lucide-react';
 import soundManager from '../utils/soundManager';
-import { getCurrentDate } from '../utils/dateUtils';
+import { getCurrentDate, getLocalDateString } from '../utils/dateUtils';
 import databaseManager from '../utils/database';
 import syncManager from '../utils/syncManager.js';
 import safeMath from '../utils/safeMath';
@@ -21,7 +21,7 @@ const Expenses = () => {
         type: 'labor', // labor, general, other
         amount: '',
         description: '',
-        date: getCurrentDate().split('T')[0],
+        date: getLocalDateString(),
     });
 
     const expenseTypes = {
@@ -146,8 +146,8 @@ const Expenses = () => {
             }
         }
 
-        // 3. المزامنة الفورية للسحابة
-        await syncManager.syncStore('expenses').catch(err => console.warn('مزامنة المصروف خلفياً:', err));
+        // 3. المزامنة الفورية للسحابة (expenses من جداول JSONB المحلية)
+        await syncManager.syncLocalStorageStore('expenses').catch(err => console.warn('مزامنة المصروف خلفياً:', err));
 
         closeModal();
     };
@@ -180,7 +180,7 @@ const Expenses = () => {
                 }
             }
 
-            syncManager.syncStore('expenses').catch(err => console.warn('مزامنة حذف المصروف خلفياً:', err));
+            syncManager.syncLocalStorageStore('expenses').catch(err => console.warn('مزامنة حذف المصروف خلفياً:', err));
 
             notifySuccess('نجاح', 'تم حذف المصروف بنجاح');
         }
@@ -200,14 +200,16 @@ const Expenses = () => {
             type: 'labor',
             amount: '',
             description: '',
-            date: getCurrentDate().split('T')[0],
+            date: getLocalDateString(),
         });
     };
 
     // تصفية وبحث
     const filteredExpenses = useMemo(() => {
+        const q = String(searchTerm || '').toLowerCase();
         return expenses.filter(exp => {
-            const matchesSearch = exp.description.toLowerCase().includes(searchTerm.toLowerCase());
+            if (!exp) return false;
+            const matchesSearch = String(exp.description || '').toLowerCase().includes(q);
             const matchesType = filterType === 'all' || exp.type === filterType;
             return matchesSearch && matchesType;
         });
@@ -233,7 +235,7 @@ const Expenses = () => {
 
                 <button
                     onClick={() => { soundManager.play('click'); setShowAddModal(true); }}
-                    className="bg-purple-600 hover:bg-purple-700 text-slate-800 px-6 py-2 rounded-lg flex items-center transition-colors shadow-lg shadow-purple-900/50"
+                    className="bg-purple-600 hover:bg-purple-700 text-white font-bold px-6 py-2.5 rounded-lg flex items-center transition-colors shadow-lg shadow-purple-900/20 cursor-pointer"
                 >
                     <Plus className="w-5 h-5 ml-2" />
                     إضافة مصروف جديد
@@ -268,9 +270,9 @@ const Expenses = () => {
                     </div>
                 </div>
 
-                <div className="md:col-span-4 glass-card p-4 rounded-xl bg-gradient-to-br from-gray-800 to-gray-900 border border-slate-300 flex flex-col justify-center items-center">
-                    <p className="text-sm text-slate-500 mb-1">إجمالي المصروفات المعروضة</p>
-                    <p className="text-3xl font-bold text-red-400">{Number(totals).toLocaleString('en-US')} ج.م</p>
+                <div className="md:col-span-4 glass-card p-4 rounded-xl bg-white border border-red-200 flex flex-col justify-center items-center shadow-sm">
+                    <p className="text-sm font-semibold text-slate-600 mb-1">إجمالي المصروفات المعروضة</p>
+                    <p className="text-3xl font-extrabold text-red-600">{Number(totals || 0).toLocaleString('en-US')} ج.م</p>
                 </div>
             </div>
 
@@ -301,21 +303,21 @@ const Expenses = () => {
                                             </span>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
-                                            <span className="font-bold text-red-300">{Number(expense.amount).toLocaleString('en-US')}</span>
+                                            <span className="font-bold text-red-600">{Number(expense.amount || 0).toLocaleString('en-US')}</span>
                                         </td>
                                         <td className="px-6 py-4 font-medium text-slate-800">{expense.description}</td>
                                         <td className="px-6 py-4 whitespace-nowrap text-center">
-                                            <div className="flex justify-center space-x-2 space-x-reverse opacity-0 group-hover:opacity-100 transition-opacity">
+                                            <div className="flex justify-center gap-2">
                                                 <button
                                                     onClick={() => openEditModal(expense)}
-                                                    className="p-1.5 bg-gray-700 hover:bg-blue-600 rounded text-slate-600 hover:text-slate-800 transition-colors"
+                                                    className="p-2 bg-blue-50 hover:bg-blue-600 rounded-lg text-blue-600 hover:text-white border border-blue-200 transition-colors cursor-pointer"
                                                     title="تعديل"
                                                 >
                                                     <Edit className="w-4 h-4" />
                                                 </button>
                                                 <button
                                                     onClick={() => handleDelete(expense.id)}
-                                                    className="p-1.5 bg-gray-700 hover:bg-red-600 rounded text-slate-600 hover:text-slate-800 transition-colors"
+                                                    className="p-2 bg-red-50 hover:bg-red-600 rounded-lg text-red-600 hover:text-white border border-red-200 transition-colors cursor-pointer"
                                                     title="حذف"
                                                 >
                                                     <Trash2 className="w-4 h-4" />
@@ -419,7 +421,7 @@ const Expenses = () => {
                                 </button>
                                 <button
                                     type="submit"
-                                    className="flex-2 px-4 py-3 bg-purple-600 hover:bg-purple-700 text-slate-800 rounded-lg transition-colors font-bold flex items-center justify-center flex-[2]"
+                                    className="flex-2 px-4 py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-lg transition-colors font-bold flex items-center justify-center flex-[2] cursor-pointer"
                                 >
                                     <Check className="w-5 h-5 ml-2" />
                                     {formData.id ? 'حفظ التعديلات' : 'حفظ المصروف'}

@@ -165,19 +165,20 @@ body::before {
   z-index: -1;
 }
 
-/* تنسيق منتجات نقطة البيع - أحجام ثابتة وحدود واضحة */
+/* تنسيق منتجات نقطة البيع - أحجام موسعة لعرض كامل تفاصيل واسم المنتج بدون قص */
 .pos-product-card {
   display: flex;
   flex-direction: column;
-  min-height: 110px;
+  justify-content: space-between;
+  min-height: 205px;
   height: auto;
   width: 100%;
   border: 2px solid rgba(75, 85, 99, 0.3);
-  border-radius: 10px;
-  padding: 8px 10px 10px 10px;
+  border-radius: 12px;
+  padding: 12px 14px 14px 14px;
   margin: 0;
   transition: all 0.2s ease;
-  overflow: hidden;
+  overflow: visible;
   position: relative;
 }
 
@@ -274,32 +275,35 @@ body::before {
 /* تحسين التخطيط للشاشات المختلفة */
 @media (max-width: 640px) {
   .pos-product-card {
-    height: 110px;
-    padding: 8px 10px;
+    min-height: 185px;
+    height: auto;
+    padding: 10px 12px;
   }
 
   .pos-product-card .product-title {
-    font-size: 0.8rem;
+    font-size: 0.85rem;
   }
 }
 
 /* تحسينات خاصة بالآيباد */
 @media (min-width: 768px) and (max-width: 1024px) {
   .pos-product-card {
-    height: 110px;
-    padding: 8px 10px;
+    min-height: 195px;
+    height: auto;
+    padding: 12px 14px;
   }
 
   .pos-product-card .product-title {
-    font-size: 0.9rem;
+    font-size: 0.95rem;
   }
 }
 
 /* تحسينات خاصة بالآيباد برو */
 @media (min-width: 1024px) and (max-width: 1366px) {
   .pos-product-card {
-    height: 110px;
-    padding: 8px 10px;
+    min-height: 205px;
+    height: auto;
+    padding: 12px 14px;
   }
 
   .pos-product-card .product-title {
@@ -309,67 +313,61 @@ body::before {
 
 @media (min-width: 1366px) {
   .pos-product-card {
-    height: 110px;
+    min-height: 205px;
+    height: auto;
+    padding: 12px 14px;
   }
 
   .pos-product-card .product-title {
-    font-size: 0.9rem;
+    font-size: 0.95rem;
   }
 }
 
-/* تحسينات متقدمة للأنيميشن */
+/* تحسينات متقدمة للأنيميشن (ظهور ثابت بدون تحريك مكاني) */
 @keyframes fadeInUp {
   from {
     opacity: 0;
-    transform: translateY(30px);
   }
 
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
 @keyframes fadeInLeft {
   from {
     opacity: 0;
-    transform: translateX(-30px);
   }
 
   to {
     opacity: 1;
-    transform: translateX(0);
   }
 }
 
 @keyframes fadeInRight {
   from {
     opacity: 0;
-    transform: translateX(30px);
   }
 
   to {
     opacity: 1;
-    transform: translateX(0);
   }
 }
 
 @keyframes fadeInDown {
   from {
     opacity: 0;
-    transform: translateY(-30px);
   }
 
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
 @keyframes slideInDown {
   from {
     opacity: 0;
-    transform: translateY(-100%);
+    
   }
 
   to {
@@ -649,7 +647,11 @@ body::before {
 }
 
 .input-modern::placeholder {
-  color: rgba(255, 255, 255, 0.6);
+  color: #64748b;
+}
+
+.dark .input-modern::placeholder {
+  color: #94a3b8;
 }
 
 /* تدرجات النص */
@@ -926,8 +928,7 @@ body::before {
   }
 
   .ipad-pro-main-content {
-    margin-left: 300px;
-    padding: 24px;
+    padding: 20px;
   }
 }
 
@@ -947,7 +948,6 @@ body::before {
   }
 
   .ipad-landscape-main-content {
-    margin-left: 250px;
     padding: 16px;
   }
 }
@@ -968,7 +968,6 @@ body::before {
   }
 
   .ipad-portrait-main-content {
-    margin-left: 280px;
     padding: 20px;
   }
 }
@@ -1041,24 +1040,15 @@ body::before {
 /* تحسينات للأزرار في الشاشات اللمس */
 @media (hover: none) and (pointer: coarse) {
   .pos-product-card:hover {
-    transform: none;
+    
     box-shadow: none;
   }
 
-  .pos-product-card:active {
-    transform: scale(0.98);
-    transition: transform 0.1s ease;
-  }
+  .pos-product-card:active { transform: none !important; }
 
-  .btn-primary:active {
-    transform: scale(0.95);
-    transition: transform 0.1s ease;
-  }
+  .btn-primary:active { transform: none !important; }
 
-  .glass-card:active {
-    transform: scale(0.98);
-    transition: transform 0.1s ease;
-  }
+  .glass-card:active { transform: none !important; }
 }
 
 /* تحسينات للشاشات الصغيرة */
@@ -1087,8 +1077,19 @@ body::before {
 
 /* تحسينات للطباعة */
 @media print {
-  .no-print {
+  .no-print,
+  .nav-enhanced,
+  .sidebar {
     display: none !important;
+  }
+
+  html,
+  body,
+  .h-screen,
+  .overflow-hidden,
+  .overflow-y-auto {
+    height: auto !important;
+    overflow: visible !important;
   }
 
   .print-friendly {
@@ -1466,19 +1467,17 @@ body::before {
 @keyframes fadeInUp {
   from {
     opacity: 0;
-    transform: translateY(30px);
   }
 
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
 @keyframes fadeInDown {
   from {
     opacity: 0;
-    transform: translateY(-30px);
+    
   }
 
   to {
@@ -1490,7 +1489,7 @@ body::before {
 @keyframes fadeInLeft {
   from {
     opacity: 0;
-    transform: translateX(-30px);
+    
   }
 
   to {
@@ -1502,7 +1501,7 @@ body::before {
 @keyframes fadeInRight {
   from {
     opacity: 0;
-    transform: translateX(30px);
+    
   }
 
   to {
@@ -1513,7 +1512,7 @@ body::before {
 
 @keyframes slideInUp {
   from {
-    transform: translateY(100%);
+    
   }
 
   to {
@@ -1523,7 +1522,7 @@ body::before {
 
 @keyframes slideInDown {
   from {
-    transform: translateY(-100%);
+    
   }
 
   to {
@@ -1534,7 +1533,7 @@ body::before {
 @keyframes scaleIn {
   from {
     opacity: 0;
-    transform: scale(0.9);
+    
   }
 
   to {
@@ -1759,7 +1758,7 @@ body::before {
 }
 
 .hover-effect:hover {
-  transform: translateY(-2px) !important;
+  
   box-shadow: 0 4px 12px rgba(139, 92, 246, 0.3) !important;
 }
 
@@ -1777,6 +1776,12 @@ body::before {
   overflow: hidden;
 }
 
+.dark .glass-card {
+  background: rgba(30, 41, 59, 0.85) !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  color: #f1f5f9 !important;
+}
+
 .glass-card::before {
   content: '';
   position: absolute;
@@ -1786,6 +1791,7 @@ body::before {
   height: 100%;
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.1), transparent);
   transition: left 0.6s ease;
+  pointer-events: none;
 }
 
 .glass-card:hover::before {
@@ -1793,7 +1799,7 @@ body::before {
 }
 
 .glass-card:hover {
-  transform: translateY(-8px) scale(1.02);
+  
   box-shadow:
     0 20px 60px rgba(0, 0, 0, 0.4),
     0 0 30px rgba(139, 92, 246, 0.3),
@@ -1831,14 +1837,12 @@ body::before {
 }
 
 .btn-primary:hover {
-  transform: translateY(-2px) scale(1.05);
+  
   box-shadow: 0 8px 25px rgba(102, 126, 234, 0.6);
   background: linear-gradient(135deg, #764ba2 0%, #667eea 100%);
 }
 
-.btn-primary:active {
-  transform: translateY(0) scale(0.98);
-}
+.btn-primary:active { transform: none !important; }
 
 /* تأثيرات متقدمة للإدخال */
 .input-enhanced {
@@ -1933,7 +1937,7 @@ body::before {
 }
 
 .nav-enhanced a:hover {
-  transform: translateY(-2px);
+  
   box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
 }
 
@@ -1947,7 +1951,7 @@ body::before {
 }
 
 .chart-enhanced:hover {
-  transform: scale(1.02);
+  
   box-shadow: 0 8px 25px rgba(0, 0, 0, 0.3);
 }
 
@@ -2000,11 +2004,11 @@ body::before {
   }
 }
 
-/* إيقاف active effects */
-*:active {
+/* تحسين استقرار الضغط بدون كسر تموضع العناصر والأيقونات */
+button:active,
+.btn-primary:active,
+.btn-secondary:active {
   animation: none !important;
-  transition: none !important;
-  transform: none !important;
 }
 
 /* تحسين تصميم القوائم المنسدلة */
@@ -2024,13 +2028,17 @@ select:focus {
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1) !important;
 }
 
-/* تحسين مظهر القوائم المنسدلة في المتصفحات المختلفة */
+/* تحسين مظهر القوائم المنسدلة في المتصفحات المختلفة (سهم واحد فقط بدون تكرار) */
 select.input-modern {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
   background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%236b7280' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='m6 8 4 4 4-4'/%3e%3c/svg%3e") !important;
-  background-position: right 0.5rem center !important;
+  background-position: left 0.75rem center !important;
   background-repeat: no-repeat !important;
-  background-size: 1.5em 1.5em !important;
-  padding-right: 2.5rem !important;
+  background-size: 1.25em 1.25em !important;
+  padding-left: 2.5rem !important;
+  padding-right: 0.75rem;
 }
 
 /* تحسينات إضافية للتصميم المتجاوب الشامل */
@@ -2518,25 +2526,27 @@ select.input-modern {
   box-shadow: 10px 0 30px rgba(0, 0, 0, 0.25) !important;
 }
 
-/* 2. ترقية تصميم كروت المنتجات (Product Cards) */
+/* 2. ترقية تصميم كروت المنتجات (Product Cards) مع الحفاظ على ألوان الفئات والألوان المخصصة */
 .pos-product-card {
-  background: var(--bg-secondary) !important;
-  border: 1px solid rgba(124, 58, 237, 0.08) !important;
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.01), 0 2px 4px -1px rgba(0, 0, 0, 0.005) !important;
+  background: var(--bg-secondary);
+  border: 1px solid rgba(124, 58, 237, 0.12);
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px -1px rgba(0, 0, 0, 0.01) !important;
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
-  padding: 8px 10px !important;
-  border-radius: 10px !important;
-  height: 155px !important;
-  overflow: hidden !important;
+  padding: 12px 14px !important;
+  border-radius: 12px !important;
+  min-height: 205px !important;
+  height: auto !important;
+  justify-content: space-between !important;
+  overflow: visible !important;
 }
 
 .dark .pos-product-card {
-  border: 1px solid rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.08);
   box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.05) !important;
 }
 
 .pos-product-card:hover {
-  transform: translateY(-4px) !important;
+  
   border-color: var(--primary-color) !important;
   box-shadow: 0 20px 25px -5px rgba(124, 58, 237, 0.08), 0 10px 10px -5px rgba(124, 58, 237, 0.03) !important;
 }
@@ -2561,7 +2571,7 @@ button.bg-blue-600:hover,
 button.bg-indigo-600:hover,
 button.bg-indigo-500:hover,
 button.bg-blue-500:hover {
-  transform: translateY(-1.5px) !important;
+  
   box-shadow: 0 8px 20px rgba(124, 58, 237, 0.4) !important;
   filter: brightness(1.1);
 }
@@ -2610,11 +2620,119 @@ textarea:focus {
   transition: transform 0.2s ease;
 }
 
-button:hover .lucide {
-  transform: scale(1.08);
-}
+button:hover .lucide { transform: none !important; }
 
 /* تخصيص التدرج اللوني للجدول ليتحول إلى الأبيض */
 .to-gray-900 {
   --tw-gradient-to: #ffffff var(--tw-gradient-to-position) !important;
+}
+
+/* ==========================================================================
+   ⚡ وضع الأداء العالي (Performance Lite)
+   البرنامج على Electron شغال بـ --disable-gpu (الرسم كله على المعالج)،
+   فتأثيرات الـ blur والـ backdrop-filter والأنيميشن اللانهائي كانت بتعيد الرسم
+   باستمرار وتسبب التهنيج على الأجهزة الضعيفة. هنا بنلغيها على مستوى النظام كله.
+   ========================================================================== */
+
+/* 1. إلغاء تأثير الزجاج (backdrop blur) — أثقل تأثير في الرسم بدون كارت شاشة */
+*,
+*::before,
+*::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 2. إخفاء الدوائر الضبابية الديكورية في خلفيات الصفحات (blur 64px + حركة لا نهائية) */
+.absolute.rounded-full.blur-3xl {
+  display: none !important;
+}
+
+/* 3. إلغاء ظل الأيقونات (كان filter على كل أيقونة في النظام وغير مرئي تقريباً) */
+.lucide {
+  filter: none !important;
+}
+
+/* 4. إيقاف الأنيميشن اللانهائي الديكوري (أيقونة التحميل الدوّارة animate-spin تفضل شغالة) */
+.animate-float,
+.animate-float-delayed,
+.animate-float-slow,
+.animate-pulse,
+.animate-pulse-custom,
+.animate-bounce,
+.animate-ping,
+.animate-glow,
+.animate-shimmer,
+.animate-phosphorescent-glow,
+.icon-phosphorescent:hover,
+.holographic-effect,
+.particle-effect::before,
+.icon-pulse,
+.loading-enhanced::after {
+  animation: none !important;
+}
+
+/* 5. شريط تقدم الإشعارات بالـ CSS بدل تحديث React كل 100ms */
+@keyframes notifProgress {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+
+/* ==========================================================================
+   🚫 إلغاء حركات الماوس وتأثيرات التحريك/الاهتزاز على الكروت والبوكسات والأزرار
+   لضمان ثبات الواجهة 100% وتمكين المستخدم من الضغط على الأزرار بدقة دون تحرك
+   ========================================================================== */
+.glass-card,
+.glass-card:hover,
+.glass-card:active,
+.glass-card-dark,
+.glass-card-dark:hover,
+.glass-card-dark:active,
+.hover-lift,
+.hover-lift:hover,
+.hover-lift:active,
+.hover-scale,
+.hover-scale:hover,
+.hover-scale:active,
+.hover-effect,
+.hover-effect:hover,
+.hover-effect:active,
+.scale-on-hover,
+.scale-on-hover:hover,
+.rotate-on-hover,
+.rotate-on-hover:hover,
+.pos-product-card,
+.pos-product-card:hover,
+.pos-product-card:active,
+.chart-enhanced,
+.chart-enhanced:hover,
+.chart-enhanced:active,
+.btn-primary,
+.btn-primary:hover,
+.btn-primary:active,
+.btn-secondary,
+.btn-secondary:hover,
+.btn-secondary:active,
+button,
+button:hover,
+button:active,
+button:hover .lucide,
+[class*="hover:scale"]:hover,
+[class*="group-hover:scale"]:hover,
+.group:hover [class*="group-hover:scale"],
+[class*="active:scale"]:active,
+[class*="hover:-translate"]:hover,
+[class*="hover:translate"]:hover {
+  transform: none !important;
+}
+
+*:active {
+  transform: none !important;
+}
+
+/* استثناء: الأزرار المتمركزة عمودياً عبر -translate-y-1/2 (مثل زر إظهار كلمة المرور) تحتفظ بتمركزها */
+button[class*="-translate-y-1/2"],
+button[class*="-translate-y-1/2"]:hover,
+button[class*="-translate-y-1/2"]:active {
+  transform: translateY(-50%) !important;
 }

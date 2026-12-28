@@ -1,5 +1,6 @@
 // نظام التحقق من البيانات والتخزين
 import { getCurrentDate } from './dateUtils.js';
+import { cleanPhone } from './customerUtils.js';
 export class DataValidator {
   // التحقق من صحة البيانات المحفوظة
   static validateStoredData() {
@@ -135,9 +136,7 @@ export class DataValidator {
         allowRegistration: true,
         requireEmailVerification: true,
         defaultRole: 'cashier',
-        printerName: 'EPSON TM-T20III',
-        paperSize: '80mm',
-        printLogo: true,
+        paperSize: 'auto',
         ...posSettings,
         companyName: storeInfo.storeName,
         companyAddress: storeInfo.storeAddress,
@@ -155,6 +154,25 @@ export class DataValidator {
       }
       localStorage.setItem('system-settings', JSON.stringify(systemSettings));
 
+      // إصلاح وتنظيف العملاء من أي علامات تنصيص أو رموز في رقم الهاتف
+      try {
+        let customers = JSON.parse(localStorage.getItem('customers') || '[]');
+        if (Array.isArray(customers) && customers.length > 0) {
+          let modified = false;
+          customers = customers.map(c => {
+            if (!c) return c;
+            const cleaned = cleanPhone(c.phone);
+            if (c.phone && c.phone !== cleaned) {
+              modified = true;
+              return { ...c, phone: cleaned };
+            }
+            return c;
+          });
+          if (modified) {
+            localStorage.setItem('customers', JSON.stringify(customers));
+          }
+        }
+      } catch (_) {}
 
       return true;
     } catch (error) {
@@ -164,21 +182,14 @@ export class DataValidator {
   }
 
   // إنشاء نسخة احتياطية من البيانات
+  // ملاحظة: نحذف نسخة dataBackup القديمة الضخمة من localStorage حتى لا تستهلك حصة التخزين (10MB)
+  // وتسبب QuotaExceededError عند حفظ المنتجات أو الفئات (النسخ الاحتياطي الفعلي في IndexedDB و Supabase والملف الأسبوعي)
   static createBackup() {
     try {
-      const backup = {
-        timestamp: getCurrentDate(),
-        products: JSON.parse(localStorage.getItem('products') || '[]'),
-        categories: JSON.parse(localStorage.getItem('productCategories') || '[]'),
-        sales: JSON.parse(localStorage.getItem('sales') || '[]'),
-        storeInfo: JSON.parse(localStorage.getItem('storeInfo') || '{}'),
-        activeShift: JSON.parse(localStorage.getItem('activeShift') || 'null')
-      };
-      
-      localStorage.setItem('dataBackup', JSON.stringify(backup));
+      localStorage.removeItem('dataBackup');
       return true;
     } catch (error) {
-      console.error('خطأ في إنشاء النسخة الاحتياطية:', error);
+      console.error('خطأ في تنظيف النسخة الاحتياطية القديمة:', error);
       return false;
     }
   }
@@ -209,6 +220,10 @@ export class DataValidator {
   // تنظيف البيانات القديمة
   static cleanupOldData() {
     try {
+      // تحرير مساحة localStorage من النسخ الاحتياطية الضخمة غير الضرورية
+      try { localStorage.removeItem('dataBackup'); } catch (_) {}
+      try { localStorage.removeItem('products_backup_before_bulk'); } catch (_) {}
+
       // تنظيف سجلات النشاط القديمة (أكثر من 30 يوم)
       const activityLogs = JSON.parse(localStorage.getItem('activity_logs') || '[]');
       const thirtyDaysAgo = new Date();

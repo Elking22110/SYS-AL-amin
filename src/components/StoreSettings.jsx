@@ -64,7 +64,14 @@ const StoreSettings = () => {
     setIsLoading(true);
     try {
       const current = JSON.parse(localStorage.getItem('storeInfo') || '{}');
-      const merged = { ...current, ...storeInfo };
+      const merged = {
+        ...current,
+        ...storeInfo,
+        companyName: storeInfo.storeName,
+        companyAddress: storeInfo.storeAddress,
+        companyPhone: storeInfo.storePhone,
+        companyEmail: storeInfo.storeEmail,
+      };
       localStorage.setItem('storeInfo', JSON.stringify(merged));
 
       // مزامنة مع pos-settings
@@ -90,7 +97,7 @@ const StoreSettings = () => {
     }
   };
 
-  // إعادة تعيين البيانات
+  // إعادة تعيين البيانات (مع الحفاظ على إعدادات الطباعة والمخزون المخزنة في storeInfo)
   const handleReset = () => {
     const defaults = {
       storeName: 'الأمين للأدوات الصحية',
@@ -106,18 +113,54 @@ const StoreSettings = () => {
       taxName: 'ضريبة القيمة المضافة'
     };
     setStoreInfo(defaults);
-    localStorage.setItem('storeInfo', JSON.stringify(defaults));
+    try {
+      const existing = JSON.parse(localStorage.getItem('storeInfo') || '{}');
+      const merged = {
+        ...existing,
+        ...defaults,
+        companyName: defaults.storeName,
+        companyAddress: defaults.storeAddress,
+        companyPhone: defaults.storePhone,
+        companyEmail: defaults.storeEmail,
+      };
+      localStorage.setItem('storeInfo', JSON.stringify(merged));
+      const posSettings = JSON.parse(localStorage.getItem('pos-settings') || '{}');
+      localStorage.setItem('pos-settings', JSON.stringify({
+        ...posSettings,
+        companyName: defaults.storeName,
+        companyAddress: defaults.storeAddress,
+        companyPhone: defaults.storePhone,
+        companyEmail: defaults.storeEmail,
+        taxEnabled: defaults.taxEnabled,
+        taxRate: defaults.taxRate,
+        taxName: defaults.taxName,
+      }));
+    } catch (_) {}
     setMessage('تم إعادة تعيين البيانات');
     setTimeout(() => setMessage(''), 3000);
   };
 
-  // تغيير حقل مع حفظ فوري تلقائي في localStorage
+  // تغيير حقل مع حفظ فوري تلقائي في localStorage (بدون مسح إعدادات الطباعة أو companyName)
   const handleInputChange = (field, value) => {
     setStoreInfo(prev => {
       const updated = { ...prev, [field]: value };
 
-      // حفظ فوري بدون انتظار زر الحفظ
-      localStorage.setItem('storeInfo', JSON.stringify(updated));
+      // حفظ فوري مع الحفاظ على باقي حقول storeInfo ومزامنة مفاتيح الفواتير (companyName/Phone/Address/Email)
+      try {
+        const existingStoreInfo = JSON.parse(localStorage.getItem('storeInfo') || '{}');
+        const mirrorMap = {
+          storeName: 'companyName',
+          storeAddress: 'companyAddress',
+          storePhone: 'companyPhone',
+          storeEmail: 'companyEmail',
+        };
+        const mergedStoreInfo = {
+          ...existingStoreInfo,
+          ...updated,
+          ...(mirrorMap[field] ? { [mirrorMap[field]]: value } : {})
+        };
+        localStorage.setItem('storeInfo', JSON.stringify(mergedStoreInfo));
+      } catch (_) {}
 
       // مزامنة مع pos-settings
       try {

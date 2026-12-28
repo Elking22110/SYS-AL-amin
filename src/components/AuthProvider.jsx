@@ -3,6 +3,7 @@ import { getCurrentDate } from '../utils/dateUtils.js';
 import soundManager from '../utils/soundManager.js';
 import { useNotifications } from './NotificationSystem.jsx';
 import { encryptData, decryptData, hashPassword } from '../utils/security.js';
+import databaseManager from '../utils/database.js';
 
 const AuthContext = createContext();
 
@@ -17,6 +18,7 @@ export const useAuth = () => {
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loginLoading, setLoginLoading] = useState(false);
   const [token, setToken] = useState(null);
   const { notifyUserLogin, notifyUserLogout, notifyError } = useNotifications();
 
@@ -46,62 +48,67 @@ export const AuthProvider = ({ children }) => {
     }
   }, [user]);
 
-  // تسجيل الدخول
+  // تسجيل الدخول (يستخدم loginLoading منفصل حتى لا يُعاد تحميل LoginForm ويمسح الأخطاء)
   const login = async (username, password) => {
     try {
-      setLoading(true);
+      setLoginLoading(true);
 
-      // محاكاة تسجيل الدخول محلياً
-      await new Promise(resolve => setTimeout(resolve, 1000)); // محاكاة تأخير الشبكة
+      const cleanUsername = String(username || '').trim();
+      const usernameLower = cleanUsername.toLowerCase();
+      const savedUsers = (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('users') || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
+      })();
 
-      const savedUsers = JSON.parse(localStorage.getItem('users') || '[]');
       let isValidUser = false;
       let userRole = 'cashier';
       let userEmail = '';
-      let foundUserInLocalStorage = null; // To keep track of user from localStorage if found
+      let foundUserInLocalStorage = null;
 
-      // 1. التحقق من الحساب الجديد الإجباري أولاً (لتجاوز أي بيانات قديمة في localStorage)
-      if (username.toLowerCase() === 'admin' && password === 'admin') {
+      const verifyStoredPassword = (storedPass, rawPass) => {
+        if (!storedPass) return false;
+        if (storedPass === hashPassword(rawPass)) return true;
+        try {
+          if (atob(storedPass) === rawPass) return true;
+        } catch (_) {}
+        return false;
+      };
+
+      // 1. البحث في المستخدمين المحفوظين أولاً (بأمان حتى لو كان السجل السحابي يستخدم username بدل name)
+      const matchedRecord = savedUsers.find(u => {
+        const uName = String(u?.name || u?.username || '').trim().toLowerCase();
+        return uName && uName === usernameLower;
+      });
+
+      if (matchedRecord) {
+        if (matchedRecord.status && matchedRecord.status !== 'active') {
+          throw new Error('هذا الحساب معطّل حالياً، يرجى التواصل مع المدير');
+        }
+        if (verifyStoredPassword(matchedRecord.password, password)) {
+          isValidUser = true;
+          userRole = matchedRecord.role || 'cashier';
+          userEmail = matchedRecord.email || '';
+          foundUserInLocalStorage = matchedRecord;
+        }
+      } else if (usernameLower === 'admin' && password === 'admin') {
+        // 2. الدخول الافتراضي للـ admin فقط إذا لم يكن له سجل محفوظ مسبقاً
         isValidUser = true;
         userRole = 'admin';
         userEmail = 'admin@admin.com';
-      }
-      // 2. إذا لم يكن الحساب الجديد، ابحث في المستخدمين المحفوظين
-      else if (savedUsers.length > 0) {
-        const foundUser = savedUsers.find(u =>
-          u.name.toLowerCase() === username.toLowerCase() &&
-          u.status === 'active'
-        );
-
-        if (foundUser) {
-          // التحقق من المطابقة: يقارن الـ Hash الجديد، مع دعم التوافقية للمستخدمين القدامى
-          let isMatch = false;
-          try {
-            isMatch = (foundUser.password === hashPassword(password)) || (atob(foundUser.password || '') === password);
-          } catch (e) {
-            isMatch = (foundUser.password === hashPassword(password));
-          }
-
-          if (isMatch) {
-            isValidUser = true;
-            userRole = foundUser.role;
-            userEmail = foundUser.email;
-            foundUserInLocalStorage = foundUser; // Store the found user
-          }
-        }
-      }
-
-      // 3. التحقق من الحسابات الاحتياطية الأخرى
-      if (!isValidUser) {
+      } else if (savedUsers.length === 0) {
+        // 3. حسابات احتياطية فقط عند عدم وجود أي مستخدمين محفوظين
         const fallbackCredentials = {
           'cashier': 'cashier123',
           'manager': 'manager123'
         };
-
-        if (fallbackCredentials[username] && fallbackCredentials[username] === password) {
+        if (fallbackCredentials[usernameLower] && fallbackCredentials[usernameLower] === password) {
           isValidUser = true;
-          userRole = username === 'manager' ? 'manager' : 'cashier';
-          userEmail = `${username}@admin.com`;
+          userRole = usernameLower === 'manager' ? 'manager' : 'cashier';
+          userEmail = `${usernameLower}@admin.com`;
         }
       }
 
@@ -110,18 +117,19 @@ export const AuthProvider = ({ children }) => {
       }
 
       // إنشاء بيانات المستخدم
+      const displayUsername = foundUserInLocalStorage?.name || foundUserInLocalStorage?.username || cleanUsername;
       const mockUser = {
         id: foundUserInLocalStorage ? foundUserInLocalStorage.id : Date.now(),
-        username: username,
+        username: displayUsername,
         email: userEmail,
         role: userRole,
         permissions: userRole === 'admin'
           ? ['read', 'write', 'delete', 'admin', 'pos_access', 'manage_products', 'view_reports', 'customer_access', 'manage_shifts']
           : userRole === 'manager'
-            ? ['read', 'write', 'delete', 'manage_products', 'view_reports', 'manage_shifts']
+            ? ['read', 'write', 'delete', 'pos_access', 'manage_products', 'view_reports', 'customer_access', 'manage_shifts']
             : ['pos_access', 'customer_access', 'manage_shifts'],
         lastLogin: getCurrentDate(),
-        avatar: `https://ui-avatars.com/api/?name=${username}&background=random&color=ffffff`
+        avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayUsername)}&background=random&color=ffffff`
       };
 
       const mockToken = encryptData(mockUser);
@@ -137,7 +145,7 @@ export const AuthProvider = ({ children }) => {
       // تحديث آخر دخول في قاعدة بيانات المستخدمين
       if (foundUserInLocalStorage) {
         const updatedUsers = savedUsers.map(u =>
-          u.id === foundUserInLocalStorage.id
+          String(u.id) === String(foundUserInLocalStorage.id)
             ? { ...u, lastLogin: getCurrentDate() }
             : u
         );
@@ -145,7 +153,7 @@ export const AuthProvider = ({ children }) => {
       }
 
       // تسجيل عملية تسجيل الدخول + إشعار
-      logActivity('LOGIN', { username, success: true });
+      logActivity('LOGIN', { username: displayUsername, success: true });
       try { notifyUserLogin(mockUser.username, mockUser.role); } catch (_) { }
 
       // تشغيل صوت تسجيل الدخول الناجح
@@ -163,7 +171,7 @@ export const AuthProvider = ({ children }) => {
       console.error('خطأ في تسجيل الدخول:', error);
       return { success: false, error: error.message };
     } finally {
-      setLoading(false);
+      setLoginLoading(false);
     }
   };
 
@@ -185,7 +193,7 @@ export const AuthProvider = ({ children }) => {
 
   // التحقق من الصلاحيات
   const hasPermission = (permission) => {
-    if (!user) return false;
+    if (!user || !Array.isArray(user.permissions)) return false;
     return user.permissions.includes(permission);
   };
 
@@ -203,28 +211,77 @@ export const AuthProvider = ({ children }) => {
     logActivity('PROFILE_UPDATE', { updates });
   };
 
-  // تغيير كلمة المرور
+  // تغيير كلمة المرور فعلياً في قاعدة المستخدمين المحلية و IndexedDB
   const changePassword = async (oldPassword, newPassword) => {
     try {
-      // محاكاة تغيير كلمة المرور محلياً
-      await new Promise(resolve => setTimeout(resolve, 1000)); // محاكاة تأخير الشبكة
-
-      // التحقق من كلمة المرور القديمة
-      const validCredentials = {
-        'admin': 'Admin@2024!',
-        'cashier': 'Cashier@2024!',
-        'manager': 'Manager@2024!'
-      };
-
-      if (!user || !validCredentials[user.username] || validCredentials[user.username] !== oldPassword) {
-        throw new Error('كلمة المرور القديمة غير صحيحة');
+      if (!user) {
+        throw new Error('يرجى تسجيل الدخول أولاً');
       }
-
-      if (newPassword.length < 6) {
+      if (!newPassword || newPassword.length < 6) {
         throw new Error('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل');
       }
 
-      logActivity('PASSWORD_CHANGE', { success: true });
+      const savedUsers = (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('users') || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
+      })();
+
+      const currentUsernameLower = String(user.username || '').trim().toLowerCase();
+      const idx = savedUsers.findIndex(u =>
+        String(u?.id) === String(user.id) ||
+        String(u?.name || u?.username || '').trim().toLowerCase() === currentUsernameLower
+      );
+
+      let oldMatches = false;
+      if (idx !== -1) {
+        const storedPass = savedUsers[idx].password;
+        if (storedPass === hashPassword(oldPassword)) {
+          oldMatches = true;
+        } else {
+          try {
+            if (atob(storedPass || '') === oldPassword) oldMatches = true;
+          } catch (_) {}
+        }
+      } else if (currentUsernameLower === 'admin' && oldPassword === 'admin') {
+        oldMatches = true;
+      }
+
+      if (!oldMatches) {
+        throw new Error('كلمة المرور القديمة غير صحيحة');
+      }
+
+      const newHashedPassword = hashPassword(newPassword);
+      const nowIso = new Date().toISOString();
+      let updatedUserRecord;
+      let updatedUsers;
+
+      if (idx !== -1) {
+        updatedUserRecord = { ...savedUsers[idx], password: newHashedPassword, updated_at: nowIso };
+        updatedUsers = savedUsers.map((u, i) => (i === idx ? updatedUserRecord : u));
+      } else {
+        updatedUserRecord = {
+          id: user.id || 1,
+          name: user.username,
+          email: user.email || `${user.username}@admin.com`,
+          phone: '',
+          role: user.role || 'admin',
+          status: 'active',
+          password: newHashedPassword,
+          createdAt: getCurrentDate(),
+          lastLogin: getCurrentDate(),
+          updated_at: nowIso
+        };
+        updatedUsers = [updatedUserRecord, ...savedUsers];
+      }
+
+      localStorage.setItem('users', JSON.stringify(updatedUsers));
+      databaseManager.update('users', updatedUserRecord).catch(() => {});
+
+      logActivity('PASSWORD_CHANGE', { success: true, username: user.username });
       return { success: true };
     } catch (error) {
       logActivity('PASSWORD_CHANGE_FAILED', { error: error.message });
@@ -284,6 +341,7 @@ export const AuthProvider = ({ children }) => {
     user,
     token,
     loading,
+    loginLoading,
     login,
     logout,
     hasPermission,

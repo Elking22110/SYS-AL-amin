@@ -57,7 +57,7 @@ const DataManager = () => {
 
   // تحميل إحصائيات كل جدول (pending / synced / deleted)
   const loadTableSyncStats = useCallback(async () => {
-    const stores = ['products', 'categories', 'customers', 'sales', 'shifts', 'returns'];
+    const stores = ['products', 'categories', 'customers', 'sales', 'shifts', 'returns', 'users', 'suppliers', 'expenses'];
     const result = {};
     for (const store of stores) {
       try {
@@ -76,13 +76,19 @@ const DataManager = () => {
     setTableSyncStats(result);
   }, []);
 
-  // مزامنة يدوية فورية
+  // مزامنة يدوية فورية مع فحص الحالة الفعلية
   const handleManualSync = async () => {
     setSyncLoading(true);
     setSyncMessage({ type: '', text: '' });
     try {
       await syncManager.triggerSync();
-      setSyncMessage({ type: 'success', text: '✅ تمت المزامنة مع السحابة بنجاح!' });
+      if (syncManager.status === 'error') {
+        setSyncMessage({ type: 'error', text: '❌ تعذر إكمال المزامنة السحابية — تأكد من الاتصال بالإنترنت وإعدادات السحابة.' });
+      } else if (syncManager.status === 'offline') {
+        setSyncMessage({ type: 'error', text: '⚠️ لا يوجد اتصال بالإنترنت حالياً — النظام يعمل محلياً.' });
+      } else {
+        setSyncMessage({ type: 'success', text: '✅ تمت المزامنة مع السحابة بنجاح!' });
+      }
       await loadTableSyncStats();
     } catch (err) {
       setSyncMessage({ type: 'error', text: `❌ فشلت المزامنة: ${err?.message || 'خطأ غير معروف'}` });
@@ -116,27 +122,26 @@ const DataManager = () => {
     setSyncLoading(false);
   };
 
-  // دالة تحويل البيانات إلى CSV
+  // دالة تحويل البيانات إلى CSV (تحافظ على الصفر/false والكائنات وتدعم Excel بالعربية)
   const convertToCSV = (data) => {
-    let csv = '';
+    let csv = '\uFEFF';
     
     for (const [tableName, records] of Object.entries(data)) {
-      if (records && records.length > 0) {
+      if (Array.isArray(records) && records.length > 0 && records[0] && typeof records[0] === 'object') {
         csv += `\n=== ${tableName.toUpperCase()} ===\n`;
         
-        // الحصول على العناوين من أول سجل
         const headers = Object.keys(records[0]);
-        csv += headers.join(',') + '\n';
+        csv += headers.map(h => `"${String(h).replace(/"/g, '""')}"`).join(',') + '\n';
         
-        // إضافة البيانات
         records.forEach(record => {
           const values = headers.map(header => {
-            const value = record[header];
-            // تنظيف القيم للـ CSV
-            if (typeof value === 'string' && value.includes(',')) {
-              return `"${value.replace(/"/g, '""')}"`;
+            const value = record?.[header];
+            if (value === null || value === undefined) return '';
+            const strVal = (typeof value === 'object') ? JSON.stringify(value) : String(value);
+            if (/[",\r\n]/.test(strVal)) {
+              return `"${strVal.replace(/"/g, '""')}"`;
             }
-            return value || '';
+            return strVal;
           });
           csv += values.join(',') + '\n';
         });
@@ -205,7 +210,7 @@ const DataManager = () => {
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
       } else if (format === 'csv') {
-        const blob = new Blob([dataString], { type: 'text/csv' });
+        const blob = new Blob([dataString], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -361,22 +366,24 @@ const DataManager = () => {
 
   const handleCleanup = async () => {
     if (!hasPermission('write')) {
-      setMessage({ type: 'error', text: 'ليس لديك صلاحية تنظيف البيانات' });
+      setMessage({ type: 'error', text: 'ليس لديك صلاحية تنظيف الكاش' });
       return;
     }
 
-    if (!confirm('هل أنت متأكد من تنظيف البيانات؟ سيتم حذف جميع البيانات نهائياً.')) {
+    if (!confirm('سيتم تنظيف الكاش المؤقت والبيانات القديمة غير المستخدمة فقط دون المساس بالمنتجات أو الفواتير أو العملاء. هل تريد المتابعة؟')) {
       return;
     }
 
     setLoading(true);
     try {
-      await databaseManager.cleanup();
-      setMessage({ type: 'success', text: 'تم تنظيف البيانات بنجاح' });
+      try { localStorage.removeItem('dataBackup'); } catch (_) {}
+      try { perf.cleanup(); } catch (_) {}
+      try { window.dispatchEvent(new CustomEvent('dataUpdated', { detail: { type: 'cache_cleanup' } })); } catch (_) {}
+      setMessage({ type: 'success', text: 'تم تنظيف الكاش والبيانات المؤقتة بنجاح دون المساس ببياناتك الأساسية' });
       loadStats();
       loadBackups();
     } catch (error) {
-      setMessage({ type: 'error', text: 'فشل في تنظيف البيانات' });
+      setMessage({ type: 'error', text: 'فشل في تنظيف الكاش' });
     } finally {
       setLoading(false);
     }
@@ -809,23 +816,23 @@ const DataManager = () => {
         <div className="space-y-6">
           <h3 className="text-lg font-semibold text-slate-800">تنظيف البيانات</h3>
           
-          <div className="bg-yellow-500 bg-opacity-20 border border-yellow-500 border-opacity-30 rounded-lg p-4">
-            <div className="flex items-center mb-2">
-              <AlertCircle className="h-5 w-5 text-yellow-300 mr-2" />
-              <span className="text-yellow-300 font-semibold">تحذير</span>
+          <div className="bg-amber-50 border border-amber-300 rounded-lg p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <AlertCircle className="h-5 w-5 text-amber-700" />
+              <span className="text-amber-900 font-bold">ملاحظة</span>
             </div>
-            <p className="text-yellow-200 text-sm">
-              تنظيف البيانات سيحذف الكاش القديم والبيانات المؤقتة. هذا لا يؤثر على البيانات الأساسية.
+            <p className="text-amber-800 text-sm">
+              تنظيف البيانات يحذف الكاش المؤقت والملفات القديمة فقط لتحسين السرعة، ولا يؤثر على المنتجات أو الفواتير أو حسابات العملاء.
             </p>
           </div>
 
           <button
             onClick={handleCleanup}
             disabled={loading}
-            className="bg-red-500 bg-opacity-20 text-red-300 px-6 py-3 rounded-lg hover:bg-opacity-30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center"
+            className="bg-amber-600 hover:bg-amber-700 text-white font-bold px-6 py-3 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 cursor-pointer"
           >
-            <Trash2 className="h-5 w-5 mr-2" />
-            تنظيف البيانات
+            <Trash2 className="h-5 w-5" />
+            تنظيف الكاش والبيانات المؤقتة
           </button>
         </div>
       )}

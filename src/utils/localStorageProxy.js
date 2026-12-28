@@ -51,11 +51,19 @@ const originalGetItem = localStorage.getItem;
 const originalSetItem = localStorage.setItem;
 const originalRemoveItem = localStorage.removeItem;
 
-// اعتراض قراءة localStorage لإضافة البادئة تلقائياً
+// اعتراض قراءة localStorage لإضافة البادئة تلقائياً مع دعم Fallback للمفاتيح القديمة غير المسبوقة
 localStorage.getItem = function(key) {
     if (!key) return null;
     const prefixedKey = key.startsWith(prefix) ? key : prefix + key;
-    return originalGetItem.call(this, prefixedKey);
+    const val = originalGetItem.call(this, prefixedKey);
+    if (val !== null && val !== undefined) return val;
+    // Fallback: إذا لم تكن القيمة موجودة بالبادئة، ابحث بدون البادئة لضمان عدم ضياع أي بيانات محلية قديمة
+    const rawVal = originalGetItem.call(this, key);
+    if (rawVal !== null && rawVal !== undefined) {
+        try { originalSetItem.call(this, prefixedKey, rawVal); } catch (_) {}
+        return rawVal;
+    }
+    return null;
 };
 
 /**

@@ -3,8 +3,11 @@ import { DataValidator } from '../utils/dataValidation';
 import databaseManager from '../utils/database';
 import { supabase, isKeysConfigured } from '../utils/supabaseClient';
 import syncManager from '../utils/syncManager';
+import { ensureAlwaysOpenShift } from '../utils/permanentShift.js';
 import { runLegacyMigration } from '../utils/legacyMigration';
 import bundledProductsSeed from '../../public/products_seed.json';
+import { ensureInitialized, reconcileAndFixDuplicateInvoices } from '../utils/sequence.js';
+import backupManager from '../utils/backupManager.js';
 
 const DataLoader = ({ children }) => {
   const [isLoading, setIsLoading] = useState(true);
@@ -196,15 +199,212 @@ const DataLoader = ({ children }) => {
           localStorage.setItem('app_data_schema_version', '60');
         }
 
-        setLoadingMessage('جاري التحقق من البيانات...');
+        // ── GUARANTEED JULIET CHINESE CATALOG SYNCHRONIZATION ──
         try {
-          const validation = DataValidator.validateStoredData();
-          if (!validation.isValid) {
-            DataValidator.repairData();
-          }
-        } catch (_) {}
+          const julietPatchKey = 'patch_juliet_chinese_single_subcat_v3';
+          if (localStorage.getItem(julietPatchKey) !== 'true') {
+            const seedData = bundledProductsSeed;
+            const seedJulietProds = (seedData.products || []).filter(p => 
+              String(p.mainCategoryId) === 'جوليت صيني' || 
+              String(p.subCategoryId) === 'جوليت صيني' || 
+              String(p.category) === 'جوليت صيني' ||
+              (p.name && p.name.includes('جوليت')) ||
+              String(p.id).startsWith('1500')
+            );
 
+            // 1. مزامنة التصنيفات لتكون مجموعة فرعية واحدة فقط: "جوليت صيني"
+            let localCats = JSON.parse(localStorage.getItem('productCategories') || '[]');
+            if (Array.isArray(localCats)) {
+              localCats = localCats.filter(c => c.parentId !== 'جوليت صيني' && c.parentId !== 'sub_juliet_chinese');
+              
+              let mainJuliet = localCats.find(c => (c.id === 'جوليت صيني' || c.name === 'جوليت صيني') && !c.parentId);
+              if (!mainJuliet) {
+                mainJuliet = { id: 'جوليت صيني', name: 'جوليت صيني', parentId: null, description: 'أطقم صيني جوليت' };
+                localCats.push(mainJuliet);
+              }
+              const singleSub = { id: 'sub_juliet_chinese', name: 'جوليت صيني', parentId: 'جوليت صيني' };
+              localCats.push(singleSub);
+              localStorage.setItem('productCategories', JSON.stringify(localCats));
+
+              for (const c of localCats) {
+                await databaseManager.update('categories', c).catch(() => {});
+              }
+            }
+
+            // 2. دمج وتحديث الـ 26 منتجاً لجوليت صيني دون المساس بباقي المنتجات إطلاقاً
+            let localProds = JSON.parse(localStorage.getItem('products') || '[]');
+            if (Array.isArray(localProds)) {
+              const seedMap = new Map(seedJulietProds.map(p => [String(p.id), p]));
+
+              // تحديث الموجود
+              localProds = localProds.map(p => {
+                const s = seedMap.get(String(p.id));
+                if (s) {
+                  seedMap.delete(String(p.id));
+                  return { ...p, ...s };
+                }
+                return p;
+              });
+
+              // إضافة الناقص من جوليت صيني فقط
+              for (const missingJuliet of seedMap.values()) {
+                localProds.push(missingJuliet);
+              }
+
+              localStorage.setItem('products', JSON.stringify(localProds));
+
+              // تحديث قاعدة IndexedDB
+              for (const jp of seedJulietProds) {
+                await databaseManager.update('products', jp).catch(() => {});
+              }
+            }
+
+            localStorage.setItem(julietPatchKey, 'true');
+            console.log('[DataLoader] ✅ تم تحديث ومزامنة قسم جوليت صيني وفئته الفرعية بنجاح.');
+          }
+        } catch (julietErr) {
+          console.warn('[DataLoader] تحذير أثناء مزامنة جوليت صيني:', julietErr);
+        }
+
+        // ── GUARANTEED TABEK BANYO & SINK CATALOG SYNCHRONIZATION ──
+        try {
+          const tabekPatchKey = 'patch_tabek_banyo_sink_cover_v1';
+          if (localStorage.getItem(tabekPatchKey) !== 'true') {
+            const seedData = bundledProductsSeed;
+            const seedTabekProds = (seedData.products || []).filter(p => {
+              const id = Number(p.id || 0);
+              return (id >= 50093 && id <= 50112) || p.subCategoryId === 'طابق بانيو + حوض';
+            });
+
+            // 1. مزامنة التصنيفات لتكون الفئة الفرعية "طابق بانيو + حوض" تابعة لـ "غطاء بلاعات"
+            let localCats = JSON.parse(localStorage.getItem('productCategories') || '[]');
+            if (Array.isArray(localCats)) {
+              let tabekCat = localCats.find(c => c.id === 'طابق بانيو + حوض' || c.name === 'طابق بانيو + حوض');
+              if (tabekCat) {
+                tabekCat.parentId = 'غطاء بلاعات';
+              } else {
+                tabekCat = { id: 'طابق بانيو + حوض', name: 'طابق بانيو + حوض', parentId: 'غطاء بلاعات' };
+                localCats.push(tabekCat);
+              }
+              localStorage.setItem('productCategories', JSON.stringify(localCats));
+
+              await databaseManager.update('categories', tabekCat).catch(() => {});
+            }
+
+            // 2. دمج وتحديث الـ 20 منتجاً لقسم "طابق بانيو + حوض" تحت "غطاء بلاعات"
+            let localProds = JSON.parse(localStorage.getItem('products') || '[]');
+            if (Array.isArray(localProds)) {
+              const seedMap = new Map(seedTabekProds.map(p => [String(p.id), p]));
+
+              // تحديث المنتجات الموجودة لتكون تحت غطاء بلاعات وطابق بانيو + حوض
+              localProds = localProds.map(p => {
+                const s = seedMap.get(String(p.id));
+                if (s) {
+                  seedMap.delete(String(p.id));
+                  return { ...p, ...s, mainCategoryId: 'غطاء بلاعات', subCategoryId: 'طابق بانيو + حوض' };
+                }
+                return p;
+              });
+
+              // إضافة المنتجات الناقصة إن وجدت
+              for (const missingTabek of seedMap.values()) {
+                localProds.push({
+                  ...missingTabek,
+                  mainCategoryId: 'غطاء بلاعات',
+                  subCategoryId: 'طابق بانيو + حوض'
+                });
+              }
+
+              localStorage.setItem('products', JSON.stringify(localProds));
+
+              // تحديث قاعدة IndexedDB
+              for (const tp of seedTabekProds) {
+                await databaseManager.update('products', {
+                  ...tp,
+                  mainCategoryId: 'غطاء بلاعات',
+                  subCategoryId: 'طابق بانيو + حوض'
+                }).catch(() => {});
+              }
+            }
+
+            localStorage.setItem(tabekPatchKey, 'true');
+            console.log('[DataLoader] ✅ تم تحديث ومزامنة قسم طابق بانيو + حوض تحت غطاء بلاعات بنجاح.');
+          }
+        } catch (tabekErr) {
+          console.warn('[DataLoader] تحذير أثناء مزامنة طابق بانيو + حوض:', tabekErr);
+        }
+
+        setLoadingMessage('جاري التحقق من البيانات وتسلسل الفواتير...');
+        try {
+          ensureInitialized();
+          reconcileAndFixDuplicateInvoices();
+        } catch (seqErr) {
+          console.warn('[DataLoader] Warning during sequence check:', seqErr);
+        }
+
+        // ── ترطيب وتغذية الذاكرة المحلية فورياً من قاعدة البيانات (IndexedDB -> localStorage) ──
+        // هذا يضمن أن جميع الفواتير والورديات والعملاء متوفرة لحظياً عند فتح التطبيق بدون أي انتظار أو حاجة للإنترنت
+        try {
+          const storesToHydrate = [
+            { idb: 'sales', ls: 'sales' },
+            { idb: 'shifts', ls: 'shifts' },
+            { idb: 'customers', ls: 'customers' },
+            { idb: 'returns', ls: 'returns' },
+            { idb: 'suppliers', ls: 'suppliers' },
+            { idb: 'expenses', ls: 'expenses' }
+          ];
+
+          for (const s of storesToHydrate) {
+            try {
+              const idbData = await databaseManager.getAll(s.idb);
+              if (Array.isArray(idbData) && idbData.length > 0) {
+                const lsRaw = localStorage.getItem(s.ls);
+                let lsData = [];
+                try { lsData = lsRaw ? JSON.parse(lsRaw) : []; } catch (_) {}
+
+                if (!Array.isArray(lsData) || lsData.length === 0) {
+                  window.__bypass_sync_proxy__ = true;
+                  localStorage.setItem(s.ls, JSON.stringify(idbData));
+                  window.__bypass_sync_proxy__ = false;
+                } else if (idbData.length > lsData.length) {
+                  const map = new Map();
+                  idbData.forEach(item => { if (item && item.id != null) map.set(String(item.id), item); });
+                  lsData.forEach(item => { if (item && item.id != null) map.set(String(item.id), item); });
+                  const merged = Array.from(map.values());
+                  window.__bypass_sync_proxy__ = true;
+                  localStorage.setItem(s.ls, JSON.stringify(merged));
+                  window.__bypass_sync_proxy__ = false;
+                }
+              }
+            } catch (_) {}
+          }
+
+          // ضمان وجود وردية مفتوحة دائماً تلقائياً عند بدء التشغيل (إلغاء نظام فتح/إغلاق الورديات)
+          try {
+            ensureAlwaysOpenShift({ persist: true, bypassSync: true });
+          } catch (_) {}
+        } catch (hydrateErr) {
+          console.warn('[DataLoader] Local hydration warning:', hydrateErr);
+        }
+
+        // إتاحة واجهة المستخدم فوراً بدون أي حجب أو انتظار للسحاب
         setIsLoading(false);
+
+        // ── تشغيل نظام النسخ الاحتياطي الأسبوعي التلقائي في الخلفية ──
+        setTimeout(() => {
+          backupManager.init().catch(err => {
+            console.warn('[DataLoader] Weekly backup manager init note:', err);
+          });
+        }, 1000);
+
+        // ── مزامنة خلفية هادئة تماماً وغير معطلة لواجهة المستخدم عند توفر الإنترنت ──
+        if (window.navigator.onLine && isKeysConfigured && syncManager.isSyncAllowed()) {
+          setTimeout(() => {
+            syncManager.syncPriorityStoresFast().catch(err => {
+              console.warn('[DataLoader] Background priority sync note:', err);
+            });
+          }, 300);
+        }
       } catch (error) {
         console.error('[DataLoader] Error during loadData:', error);
         setIsLoading(false);

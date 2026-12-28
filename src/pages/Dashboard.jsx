@@ -16,8 +16,10 @@ import {
 import soundManager from '../utils/soundManager.js';
 import emojiManager from '../utils/emojiManager.js';
 import storageOptimizer from '../utils/storageOptimizer.js';
-import { formatDate, formatTimeOnly, formatWeekday, formatDateTime, getCurrentDate, getLocalDateString, getLocalDateFormatted, formatDateToDDMMYYYY } from '../utils/dateUtils.js';
+import { formatDate, formatTimeOnly, formatWeekday, formatDateTime, getCurrentDate, getLocalDateString, getLocalDateFormatted, formatDateToDDMMYYYY, safeParseDate } from '../utils/dateUtils.js';
 import safeMath from '../utils/safeMath.js';
+import syncManager from '../utils/syncManager.js';
+import { ensureAlwaysOpenShift } from '../utils/permanentShift.js';
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -34,11 +36,11 @@ const Dashboard = () => {
   const [deliveryNotifications, setDeliveryNotifications] = useState([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // تحليل البيانات الحقيقية للوردية النشطة فقط
+  // تحليل البيانات الحقيقية لمبيعات اليوم (الوردية مفتوحة دائماً بدون إغلاق)
   const analyzeRealData = () => {
     try {
-      const currentShift = storageOptimizer.get('activeShift', null);
-      setActiveShift(currentShift && currentShift.status === 'active' ? currentShift : null);
+      const currentShift = ensureAlwaysOpenShift({ persist: true });
+      setActiveShift(currentShift);
 
       const products = storageOptimizer.get('products', []) || [];
       const totalProducts = products.length;
@@ -46,47 +48,67 @@ const Dashboard = () => {
       // المنتجات منخفضة المخزون - معطل بطلب من المستخدم
       const lowStock = [];
 
-      if (!currentShift || currentShift.status !== 'active') {
-        setStats({ totalSales: 0, totalOrders: 0, totalCustomers: 0, totalProducts });
-        setLowStockProducts(lowStock);
-        setDeliveryNotifications([]);
-        setRecentOrders([]);
-        return;
-      }
+      // دمج كل الفواتير (مخزن المبيعات + الوردية الدائمة) وتصفية فواتير اليوم بدقة
+      const todayString = getLocalDateString();
+      const toLocalYMD = (val) => {
+        if (!val) return '';
+        const d = safeParseDate(val);
+        if (!d || isNaN(d.getTime())) return '';
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      };
+      const isReturnInv = (s) => Boolean(s?.isReturn || s?.type === 'return' || s?.type === 'refund' || String(s?.id || '').startsWith('RET-') || String(s?.invoiceId || '').startsWith('RET-'));
 
-      // مبيعات الوردية النشطة
-      const allSales = storageOptimizer.get('sales', []);
-      const shiftSales = allSales.filter(s => s.shiftId === currentShift.id);
-      const totalSales = shiftSales.reduce((sum, sale) => safeMath.add(sum, sale.total || 0), 0);
-      const totalOrders = shiftSales.length;
+      const allSales = storageOptimizer.get('sales', []) || [];
+      const fromShiftObj = Array.isArray(currentShift?.sales) ? currentShift.sales : [];
 
-      // حساب عدد العملاء الفريدين في الوردية
+      const salesMap = new Map();
+      [...fromShiftObj, ...allSales].forEach(s => {
+        if (s && s.id && !s.isDebtPayment) salesMap.set(String(s.id), s);
+      });
+      const mergedSales = Array.from(salesMap.values());
+      const todayAllEntries = mergedSales.filter(s => toLocalYMD(s.timestamp || s.date) === todayString);
+      const todaySales = todayAllEntries.filter(s => !isReturnInv(s));
+      const todayReturns = todayAllEntries.filter(s => isReturnInv(s));
+
+      const grossTodaySales = todaySales.reduce((sum, sale) => safeMath.add(sum, sale.total || 0), 0);
+      const totalTodayReturns = todayReturns.reduce((sum, ret) => safeMath.add(sum, ret.total || 0), 0);
+      const totalSales = Math.max(0, safeMath.subtract(grossTodaySales, totalTodayReturns));
+      const totalOrders = todaySales.length;
+
+      // حساب عدد العملاء الفريدين اليوم
       const customerMap = new Map();
-      shiftSales.forEach(sale => {
-        if (sale.customer && sale.customer.name) {
+      todaySales.forEach(sale => {
+        if (sale && sale.customer && sale.customer.name) {
           customerMap.set(sale.customer.name, true);
         }
       });
       const totalCustomers = customerMap.size;
 
       // طلبات الاستلام المقررة اليوم
-      const todayString = getLocalDateString();
-      const deliveryOrders = shiftSales.filter(sale => {
-        const hasDownPayment = sale.downPayment && sale.downPayment.enabled;
-        const isToday = sale.downPayment?.deliveryDate === todayString;
+      const deliveryOrders = mergedSales.filter(sale => {
+        const hasDownPayment = sale && !isReturnInv(sale) && sale.downPayment && sale.downPayment.enabled;
+        const isToday = sale && sale.downPayment?.deliveryDate === todayString;
         return hasDownPayment && isToday;
       });
 
-      // آخر الطلبات في الوردية
-      const recent = shiftSales
-        .sort((a, b) => new Date(b.timestamp || b.date) - new Date(a.timestamp || a.date))
+      // آخر فواتير البيع المسجلة (بدون سدادات المديونية أو المرتجعات)
+      const regularSalesOnly = mergedSales.filter(s => !isReturnInv(s));
+      const recent = (todaySales.length > 0 ? todaySales : regularSalesOnly)
+        .slice()
+        .sort((a, b) => {
+          const da = safeParseDate(a.timestamp || a.date)?.getTime() || 0;
+          const db = safeParseDate(b.timestamp || b.date)?.getTime() || 0;
+          return db - da;
+        })
         .slice(0, 5)
         .map(sale => ({
           id: sale.id,
           customer: sale.customer?.name || 'عميل نقدي',
-          amount: sale.total || 0,
+          amount: Number(sale.total || 0),
           time: formatTimeOnly(sale.timestamp || sale.date),
-          paymentMethod: sale.paymentMethod
+          paymentMethod: sale.paymentMethod,
+          paymentStatus: sale.paymentStatus,
+          hasRemaining: Boolean((sale.downPayment?.enabled && Number(sale.downPayment?.remaining ?? 0) > 0) || (sale.paymentMethod === 'deferred' && sale.paymentStatus !== 'complete'))
         }));
 
       setStats({
@@ -107,6 +129,7 @@ const Dashboard = () => {
   const refreshData = () => {
     setIsRefreshing(true);
     soundManager.play('refresh');
+    syncManager.triggerSync().catch(() => {});
     analyzeRealData();
     setTimeout(() => setIsRefreshing(false), 800);
   };
@@ -145,9 +168,20 @@ const Dashboard = () => {
       case 'wallet': return 'محفظة';
       case 'instapay': return 'انستا باي';
       case 'bank': return 'تحويل';
+      case 'deferred': return 'آجل';
+      case 'debt_reduction': return 'خصم مديونية';
       default: return method || 'غير محدد';
     }
   };
+
+  const storeTitle = (() => {
+    try {
+      const info = JSON.parse(localStorage.getItem('storeInfo') || '{}');
+      return info.storeName || info.companyName || 'الأمين للأدوات الصحية';
+    } catch (_) {
+      return 'الأمين للأدوات الصحية';
+    }
+  })();
 
   return (
     <div className="min-h-screen bg-slate-50 relative pb-12 overflow-x-hidden">
@@ -161,7 +195,7 @@ const Dashboard = () => {
         {/* Header */}
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-200 pb-4">
           <div>
-            <h1 className="text-2xl font-bold text-slate-800">Elking للأدوات الصحية</h1>
+            <h1 className="text-2xl font-bold text-slate-800">{storeTitle}</h1>
             <p className="text-slate-500 text-sm mt-1">نظام إدارة المبيعات والمخزون اليومي السهل والمبسط</p>
           </div>
           <div className="flex items-center gap-3 mt-4 md:mt-0 text-right">
@@ -180,67 +214,56 @@ const Dashboard = () => {
           </div>
         </div>
 
-        {/* حالة الوردية الحالية */}
+        {/* حالة نقطة البيع — مفتوحة دائماً */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm text-right">
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
             <div className="flex items-center gap-3">
-              <div className={`w-12 h-12 rounded-xl flex items-center justify-center ${activeShift ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
+              <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-green-100 text-green-600">
                 <Clock className="h-6 w-6" />
               </div>
               <div>
                 <h3 className="font-bold text-slate-800 text-lg">
-                  {activeShift ? `الوردية نشطة ومفتوحة (رقم: ${activeShift.id})` : 'لا توجد وردية مفتوحة حالياً'}
+                  نقطة البيع نشطة ومفتوحة دائماً
                 </h3>
                 <p className="text-slate-500 text-xs mt-1">
-                  {activeShift 
-                    ? `الكاشير: ${activeShift.userName || activeShift.cashierName || 'غير محدد'} | بدأت في: ${formatTimeOnly(activeShift.startTime)}`
-                    : 'يجب فتح وردية عمل جديدة لبدء عمليات البيع وتسجيل المعاملات.'}
+                  النظام يعمل بشكل مستمر بدون الحاجة لفتح أو إغلاق ورديات.
                 </p>
               </div>
             </div>
             <div>
-              {activeShift ? (
-                <button
-                  onClick={() => { soundManager.play('click'); navigate('/pos'); }}
-                  className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-sm shadow-sm transition-all cursor-pointer"
-                >
-                  فتح نقطة البيع والبدء بالبيع
-                </button>
-              ) : (
-                <button
-                  onClick={() => { soundManager.play('click'); navigate('/shifts'); }}
-                  className="px-6 py-2.5 bg-green-600 hover:bg-green-700 text-white font-bold rounded-xl text-sm shadow-sm transition-all cursor-pointer"
-                >
-                  الذهاب لصفحة الورديات لفتح وردية
-                </button>
-              )}
+              <button
+                onClick={() => { soundManager.play('click'); navigate('/pos'); }}
+                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-sm shadow-sm transition-all cursor-pointer"
+              >
+                فتح نقطة البيع والبدء بالبيع
+              </button>
             </div>
           </div>
         </div>
 
-        {/* إحصائيات الوردية النشطة */}
+        {/* إحصائيات مبيعات اليوم */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm text-right space-y-2">
             <div className="flex justify-between items-center">
-              <span className="text-slate-500 text-xs font-bold uppercase">مبيعات الوردية اليوم</span>
+              <span className="text-slate-500 text-xs font-bold uppercase">مبيعات اليوم</span>
               <div className="p-2 bg-blue-50 text-blue-600 rounded-lg"><DollarSign className="h-5 w-5" /></div>
             </div>
             <p className="text-2xl font-extrabold text-slate-800">{stats.totalSales.toLocaleString('en-US')} ج.م</p>
-            <p className="text-xs text-slate-400">إجمالي قيمة الفواتير المصدرة بالوردية</p>
+            <p className="text-xs text-slate-400">إجمالي قيمة الفواتير المصدرة اليوم</p>
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm text-right space-y-2">
             <div className="flex justify-between items-center">
-              <span className="text-slate-500 text-xs font-bold uppercase">عدد فواتير الوردية</span>
+              <span className="text-slate-500 text-xs font-bold uppercase">فواتير اليوم</span>
               <div className="p-2 bg-purple-50 text-purple-600 rounded-lg"><ShoppingCart className="h-5 w-5" /></div>
             </div>
             <p className="text-2xl font-extrabold text-slate-800">{stats.totalOrders.toLocaleString('en-US')}</p>
-            <p className="text-xs text-slate-400">عدد عمليات البيع المكتملة</p>
+            <p className="text-xs text-slate-400">عدد عمليات البيع المكتملة اليوم</p>
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm text-right space-y-2">
             <div className="flex justify-between items-center">
-              <span className="text-slate-500 text-xs font-bold uppercase">عملاء الوردية</span>
+              <span className="text-slate-500 text-xs font-bold uppercase">عملاء اليوم</span>
               <div className="p-2 bg-green-50 text-green-600 rounded-lg"><Users className="h-5 w-5" /></div>
             </div>
             <p className="text-2xl font-extrabold text-slate-800">{stats.totalCustomers}</p>
@@ -269,7 +292,9 @@ const Dashboard = () => {
             <div className="flex-1 overflow-y-auto space-y-3 custom-scrollbar">
               {deliveryNotifications.length > 0 ? (
                 deliveryNotifications.map((order) => {
-                  const remaining = safeMath.subtract(order.total, order.downPayment?.amount || 0);
+                  const remaining = order.downPayment?.remaining !== undefined
+                    ? Number(order.downPayment.remaining)
+                    : Math.max(0, safeMath.subtract(order.total || 0, order.downPayment?.amount || 0));
                   return (
                     <div key={order.id} className="p-3 bg-blue-50/50 rounded-xl border border-blue-100 space-y-1.5">
                       <div className="flex justify-between items-center">
@@ -323,11 +348,11 @@ const Dashboard = () => {
             </div>
           </div>
 
-          {/* آخر المبيعات بالوردية */}
+          {/* آخر المبيعات */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm text-right flex flex-col h-[400px]">
             <h4 className="font-bold text-slate-800 border-b border-slate-100 pb-3 mb-4 flex items-center gap-2">
               <Activity className="h-5 w-5 text-purple-600" />
-              آخر مبيعات الوردية النشطة
+              آخر المبيعات
             </h4>
             <div className="flex-1 overflow-y-auto space-y-3 custom-scrollbar">
               {recentOrders.length > 0 ? (
@@ -338,15 +363,19 @@ const Dashboard = () => {
                       <p className="text-slate-500 text-xs">الوقت: {order.time} | طريقة الدفع: {getPaymentMethodText(order.paymentMethod)}</p>
                     </div>
                     <div className="text-left space-y-1">
-                      <p className="font-extrabold text-blue-600">{order.amount} ج.م</p>
-                      <span className="inline-block bg-green-100 text-green-800 text-[10px] px-2 py-0.5 rounded-full font-bold">مكتمل</span>
+                      <p className="font-extrabold text-blue-600">{order.amount.toLocaleString('en-US')} ج.م</p>
+                      <span className={`inline-block text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        order.hasRemaining ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-800'
+                      }`}>
+                        {order.hasRemaining ? 'متبقي للسداد' : 'مكتمل'}
+                      </span>
                     </div>
                   </div>
                 ))
               ) : (
                 <div className="text-center py-16 text-slate-400">
                   <ShoppingCart className="h-10 w-10 mx-auto mb-2 text-slate-300" />
-                  <p className="text-xs font-semibold">لم يتم إصدار أي فواتير في الوردية الحالية بعد</p>
+                  <p className="text-xs font-semibold">لم يتم إصدار أي فواتير اليوم بعد</p>
                 </div>
               )}
             </div>

@@ -181,7 +181,7 @@ class SyncManager {
     }
   }
 
-  // بدء التزامن التلقائي الدوري التكيفي (60 ثانية عند وجود Realtime / 20 ثانية كـ fallback) + Realtime فوري
+  // بدء التزامن التلقائي الدوري التكيفي + مزامنة فورية عند بدء التشغيل + Realtime فوري
   startAutoSync() {
     if (!this.isSyncAllowed()) {
       this.stopAutoSync();
@@ -191,7 +191,10 @@ class SyncManager {
     // 1. تفعيل المزامنة الفورية عبر Supabase Realtime (WebSocket)
     this.startRealtimeSync();
 
-    // 2. المزامنة الدورية التكيفية (Adaptive Polling)
+    // 2. تشغيل مزامنة فورية عند بدء التشغيل مباشرة دون أي تأخير لجلب كافة البيانات والتقارير
+    this.triggerSync().catch(err => console.warn('خطأ في المزامنة الفورية عند البدء:', err));
+
+    // 3. المزامنة الدورية التكيفية (Adaptive Polling)
     if (this.syncIntervalId) clearInterval(this.syncIntervalId);
     
     // عند تفعيل الـ Realtime بنجاح، يُكفى بمصالحة أمان كل 60 ثانية لتقليل الضغط بنسبة 90%
@@ -205,6 +208,25 @@ class SyncManager {
     }, intervalMs);
 
     console.log(`⏰ تم تفعيل المزامنة الدورية الخلفية التكيفية (كل ${intervalMs / 1000} ثانية) + Realtime فوري`);
+  }
+
+  // مزامنة فائقة السرعة للبيانات التشغيلية الحرجة على التوازي (فواتير، ورديات، عملاء، مرتجعات)
+  async syncPriorityStoresFast() {
+    if (!this.isSyncAllowed() || !window.navigator.onLine || !isKeysConfigured) return;
+    try {
+      if (!this.projectSwitchChecked && this.projectSwitchPromise) {
+        await this.projectSwitchPromise;
+      }
+      const priorityStores = ['sales', 'customers', 'shifts', 'returns', 'users'];
+      const priorityLocal = ['activeShift', 'expenses'];
+
+      await Promise.allSettled([
+        ...priorityStores.map(store => this.syncStore(store).catch(err => console.warn(`[FastSync] ${store}:`, err))),
+        ...priorityLocal.map(store => this.syncLocalStorageStore(store).catch(err => console.warn(`[FastSync] ${store}:`, err)))
+      ]);
+    } catch (err) {
+      console.warn('[FastSync] General warning:', err);
+    }
   }
 
   // إيقاف التزامن الدوري والـ Realtime
@@ -264,7 +286,6 @@ class SyncManager {
 
   // معالجة تغيير قادم من Supabase Realtime (من جهاز آخر)
   async handleRealtimeChange(payload) {
-    window.__bypass_sync_proxy__ = true;
     try {
       const { table, eventType, new: newRecord, old: oldRecord } = payload;
       const INDEXEDDB_TABLES = ['customers', 'sales', 'shifts', 'returns', 'products', 'categories', 'users'];
@@ -407,20 +428,40 @@ class SyncManager {
           
           if (isSingleObj) {
             if (eventType !== 'DELETE' && newRecord) {
-              let targetValue = newRecord.value || newRecord;
+              const baseVal = (newRecord.value && typeof newRecord.value === 'object') ? newRecord.value : newRecord;
+              let targetValue = { ...baseVal };
+              if (newRecord.updated_at && !targetValue.updated_at) {
+                targetValue.updated_at = newRecord.updated_at;
+              }
               
               if (lsKey === 'activeShift') {
                 if (targetValue.originalShiftId) {
                   targetValue = { ...targetValue, id: targetValue.originalShiftId };
                   delete targetValue.originalShiftId;
+                } else if (targetValue.id === 'config') {
+                  delete targetValue.id;
                 }
                 
                 const oldShiftStr = localStorage.getItem('activeShift');
-                const oldShift = oldShiftStr ? JSON.parse(oldShiftStr) : null;
-                const wasActive = oldShift && oldShift.status === 'active';
-                const isActiveNow = targetValue && targetValue.status === 'active';
+                let oldShift = null;
+                try { oldShift = oldShiftStr ? JSON.parse(oldShiftStr) : null; } catch (_) {}
+
+                const decision = this.resolveActiveShiftConflict(oldShift, targetValue);
+                if (decision !== 'cloud') {
+                  console.log('🛡️ [Realtime] تجاهل تحديث active_shift قديم أو لوردية مختلفة لحماية الوردية الحالية:', {
+                    localId: oldShift?.id,
+                    localStatus: oldShift?.status,
+                    incomingId: targetValue?.id,
+                    incomingStatus: targetValue?.status
+                  });
+                  return;
+                }
+
+                const wasActive = Boolean(oldShift && oldShift.id && oldShift.status === 'active');
+                const isActiveNow = Boolean(targetValue && targetValue.id && targetValue.status === 'active');
                 
-                localStorage.setItem(lsKey, JSON.stringify(targetValue));
+                this.setLocalStorageBypass(lsKey, JSON.stringify(targetValue));
+                storageOptimizer.clearCache('activeShift');
                 
                 // Publish UI state events
                 if (!wasActive && isActiveNow) {
@@ -440,7 +481,7 @@ class SyncManager {
                   targetValue = { ...targetValue, id: targetValue.originalImagesId };
                   delete targetValue.originalImagesId;
                 }
-                localStorage.setItem(lsKey, JSON.stringify(targetValue));
+                this.setLocalStorageBypass(lsKey, JSON.stringify(targetValue));
               }
             }
           } else {
@@ -466,14 +507,14 @@ class SyncManager {
                 localArray.push(mappedItem);
               }
             }
-            localStorage.setItem(lsKey, JSON.stringify(localArray));
+            this.setLocalStorageBypass(lsKey, JSON.stringify(localArray));
           }
           
           window.dispatchEvent(new CustomEvent('dataUpdated', { detail: { type: lsKey } }));
         }
       }
-    } finally {
-      window.__bypass_sync_proxy__ = false;
+    } catch (rtErr) {
+      console.warn('⚠️ [Realtime] خطأ أثناء معالجة التحديث الفوري:', rtErr);
     }
   }
 
@@ -638,8 +679,7 @@ class SyncManager {
     }
   }
 
-  // المزامنة الفعلية لكافة الجداول ثنائية الاتجاه
-  // الأولوية للبيانات التشغيلية (وردية/مبيعات/عملاء) قبل الكتالوج الثقيل حتى لا تعلق الأجهزة
+  // المزامنة الفعلية لكافة الجداول ثنائية الاتجاه (متوازية وفائقة السرعة للبيانات التشغيلية)
   async syncAll() {
     const priorityStores = ['sales', 'customers', 'shifts', 'returns', 'users'];
     const heavyStores = ['products', 'categories'];
@@ -658,30 +698,28 @@ class SyncManager {
       'productImages'
     ];
 
-    for (const storeName of priorityStores) {
-      try {
-        await this.syncStore(storeName);
-      } catch (err) {
-        console.error(`❌ فشل مزامنة ${storeName} (استمرار لباقي الجداول):`, err);
-      }
-    }
+    // 1. مزامنة متوازية للبيانات التشغيلية (فواتير، ورديات، عملاء) لجلبها فورياً في أقل من ثانية
+    await Promise.allSettled(
+      priorityStores.map(storeName =>
+        this.syncStore(storeName).catch(err => console.error(`❌ فشل مزامنة ${storeName}:`, err))
+      )
+    );
 
-    for (const storeName of priorityLocal) {
-      try {
-        await this.syncLocalStorageStore(storeName);
-      } catch (err) {
-        console.error(`❌ فشل مزامنة ${storeName} (استمرار لباقي الجداول):`, err);
-      }
-    }
+    // 2. مزامنة متوازية للمحليات الحيوية (الوردية النشطة، المصروفات، الموردين)
+    await Promise.allSettled(
+      priorityLocal.map(storeName =>
+        this.syncLocalStorageStore(storeName).catch(err => console.error(`❌ فشل مزامنة ${storeName}:`, err))
+      )
+    );
 
-    for (const storeName of heavyStores) {
-      try {
-        await this.syncStore(storeName);
-      } catch (err) {
-        console.error(`❌ فشل مزامنة ${storeName} (استمرار لباقي الجداول):`, err);
-      }
-    }
+    // 3. مزامنة متوازية لكتالوج المنتجات والتصنيفات
+    await Promise.allSettled(
+      heavyStores.map(storeName =>
+        this.syncStore(storeName).catch(err => console.error(`❌ فشل مزامنة ${storeName}:`, err))
+      )
+    );
 
+    // 4. باقي إعدادات النظام
     for (const storeName of restLocal) {
       try {
         await this.syncLocalStorageStore(storeName);
@@ -779,6 +817,12 @@ class SyncManager {
   isCloudNewerThanLocal(cloudRecord, localRecord) {
     if (!localRecord) return true;
 
+    // حماية قاطعة: إذا كان السجل المحلي يحتوي على تعديلات معلقة (pending)، الأولوية دائماً لتعديلات المستخدم المحلية
+    // يمنع نهائياً أن تقوم السحابة بمسح أي تعديل أو استعادة محلية قبل رفعها
+    if (localRecord.sync_status === 'pending') {
+      return false;
+    }
+
     // 1. مقارنة رقم الإصدار (version) عند وجوده
     const cloudVer = typeof cloudRecord.version === 'number' ? cloudRecord.version : parseInt(cloudRecord.version || 0, 10);
     const localVer = typeof localRecord.version === 'number' ? localRecord.version : parseInt(localRecord.version || 0, 10);
@@ -800,32 +844,7 @@ class SyncManager {
       return validCloudTime > validLocalTime;
     }
 
-    // 3. مطابقة القيم الحسابية والتشغيلية في حالة تساوى التواريخ للبيانات المتزامنة (synced)
-    if (localRecord.sync_status === 'synced') {
-      const isProduct = localRecord.hasOwnProperty('price') || localRecord.hasOwnProperty('costPrice') || cloudRecord.hasOwnProperty('price');
-      if (isProduct) {
-        const cloudLocal = this.mapCloudToLocal('products', cloudRecord);
-        if (
-          cloudLocal.name !== localRecord.name ||
-          Number(cloudLocal.price || 0) !== Number(localRecord.price || 0) ||
-          Number(cloudLocal.costPrice || 0) !== Number(localRecord.costPrice || 0) ||
-          Number(cloudLocal.stock || 0) !== Number(localRecord.stock || 0) ||
-          Number(cloudLocal.sort_order || 0) !== Number(localRecord.sort_order || 0) ||
-          (cloudLocal.barcode || null) !== (localRecord.barcode || null) ||
-          (cloudLocal.supplierCode || null) !== (localRecord.supplierCode || null) ||
-          (cloudLocal.customColor || null) !== (localRecord.customColor || null) ||
-          (cloudLocal.mainCategoryId || null) !== (localRecord.mainCategoryId || null) ||
-          (cloudLocal.subCategoryId || null) !== (localRecord.subCategoryId || null)
-        ) {
-          return true;
-        }
-      } else {
-        if (cloudRecord.name !== undefined && cloudRecord.name !== localRecord.name) {
-          return true;
-        }
-      }
-    }
-
+    // 3. في حالة تساوي التواريخ، نعتبر المحلي هو الأحدث ونحفظ تعديلات المستخدم
     return false;
   }
 
@@ -1340,9 +1359,90 @@ class SyncManager {
     }
   }
 
+  // كتابة متزامنة وآمنة في localStorage بدون إبقاء علم التجاوز مفعلاً أثناء طلبات الشبكة
+  setLocalStorageBypass(key, valueStr) {
+    window.__bypass_sync_proxy__ = true;
+    try {
+      localStorage.setItem(key, valueStr);
+    } finally {
+      window.__bypass_sync_proxy__ = false;
+    }
+  }
+
+  // التحقق مما إذا كانت وردية معينة قد أُغلقت بالفعل محلياً في سجل الورديات
+  getCompletedLocalShift(shiftId) {
+    if (!shiftId) return null;
+    try {
+      const savedShifts = JSON.parse(localStorage.getItem('shifts') || '[]');
+      if (!Array.isArray(savedShifts)) return null;
+      return savedShifts.find(s => s && String(s.id) === String(shiftId) && s.status === 'completed') || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // حسم التعارض للوردية النشطة اعتماداً على رقم الوردية وحالتها (وليس فرق ساعة الجهاز بالسيرفر)
+  // يمنع إغلاق وردية مفتوحة بسبب وردية قديمة منتهية أو كائن فارغ أو فرق ساعة الويندوز مع Supabase NOW()
+  resolveActiveShiftConflict(localShift, cloudShift) {
+    const getShiftId = (s) => {
+      if (!s || typeof s !== 'object') return null;
+      const raw = s.originalShiftId || (s.id && s.id !== 'config' ? s.id : null);
+      return raw ? String(raw) : null;
+    };
+
+    const localId = getShiftId(localShift);
+    const cloudId = getShiftId(cloudShift);
+    const localActive = Boolean(localId && localShift?.status === 'active');
+    const cloudActive = Boolean(cloudId && cloudShift?.status === 'active');
+    const localCompleted = Boolean(localId && localShift?.status === 'completed');
+    const cloudCompleted = Boolean(cloudId && cloudShift?.status === 'completed');
+
+    // 1. محلياً الوردية مفتوحة، والسحابة ليست مفتوحة (مغلقة أو فارغة)
+    // نظام الورديات مفتوح دائماً — لا يُسمح أبداً للسحابة بإغلاق وردية نشطة محلياً
+    if (localActive && !cloudActive) {
+      return 'local';
+    }
+
+    // 2. السحابة فيها وردية مفتوحة، ومحلياً ليست مفتوحة
+    if (!localActive && cloudActive) {
+      // إذا أُغلقت نفس هذه الوردية محلياً (مباشرة أو في سجل الورديات)، لا نعيد إحياءها
+      if ((localCompleted && localId === cloudId) || this.getCompletedLocalShift(cloudId)) {
+        return 'local';
+      }
+      return 'cloud';
+    }
+
+    // 3. الاثنان مفتوحان (active)
+    if (localActive && cloudActive) {
+      if (localId === cloudId) {
+        // نفس الوردية: نفضّل النسخة التي تحتوي على عمليات بيع/مرتجع أكثر حتى لا تضيع فواتير بسبب فرق الساعة
+        const localOps = (Array.isArray(localShift.sales) ? localShift.sales.length : 0)
+          + (Array.isArray(localShift.returns) ? localShift.returns.length : 0);
+        const cloudOps = (Array.isArray(cloudShift.sales) ? cloudShift.sales.length : 0)
+          + (Array.isArray(cloudShift.returns) ? cloudShift.returns.length : 0);
+        if (localOps > cloudOps) return 'local';
+        if (cloudOps > localOps) return 'cloud';
+
+        const localTime = new Date(localShift.updated_at || 0).getTime();
+        const cloudTime = new Date(cloudShift.updated_at || 0).getTime();
+        return localTime >= cloudTime ? 'local' : 'cloud';
+      }
+      // ورديتان مختلفتان مفتوحتان: نحتفظ بالمحلي إذا كان تاريخه أحدث أو متساوٍ
+      const localTime = new Date(localShift.updated_at || 0).getTime();
+      const cloudTime = new Date(cloudShift.updated_at || 0).getTime();
+      return localTime >= cloudTime ? 'local' : 'cloud';
+    }
+
+    // 4. الاثنان ليسا نشطين (مغلقان أو فارغان)
+    if (localCompleted && !cloudCompleted) return 'local';
+    if (!localCompleted && cloudCompleted) return 'cloud';
+    const localTime = new Date(localShift?.updated_at || 0).getTime();
+    const cloudTime = new Date(cloudShift?.updated_at || 0).getTime();
+    return localTime > cloudTime ? 'local' : 'cloud';
+  }
+
   // مزامنة جداول الـ LocalStorage ثنائية الاتجاه مع معالجة الإضافات والمحذوفات والتعديلات
   async syncLocalStorageStore(tableName) {
-    window.__bypass_sync_proxy__ = true;
     try {
       const tableMap = {
         'storeInfo': 'store_info',
@@ -1354,36 +1454,43 @@ class SyncManager {
       const dbTableName = tableMap[tableName] || tableName;
       const isSingleObject = ['storeInfo', 'pos-settings', 'system-settings', 'activeShift', 'productImages'].includes(tableName);
 
-      let localData = [];
-      let mutated = false;
-
-      if (isSingleObject) {
-        const localObj = JSON.parse(localStorage.getItem(tableName) || '{}');
+      const readSingleLocalConfig = () => {
+        let localObj = {};
+        try {
+          localObj = JSON.parse(localStorage.getItem(tableName) || '{}') || {};
+        } catch (_) {
+          localObj = {};
+        }
         const configItem = { ...localObj };
-        
-        // Preserve original business ID for single objects
         if (tableName === 'activeShift') {
           configItem.originalShiftId = localObj.id;
         } else if (tableName === 'productImages') {
           configItem.originalImagesId = localObj.id;
         }
-        
         configItem.id = 'config';
-        
+
+        let mutatedLocal = false;
         if (!configItem.updated_at) {
           if (tableName === 'activeShift') {
             const hasActiveLocal = Boolean(localObj && localObj.id && localObj.status === 'active');
             configItem.updated_at = hasActiveLocal ? new Date().toISOString() : new Date(0).toISOString();
-            if (hasActiveLocal) mutated = true;
+            if (hasActiveLocal) mutatedLocal = true;
           } else {
             configItem.updated_at = new Date().toISOString();
-            mutated = true;
+            mutatedLocal = true;
           }
         }
-        localData = [configItem];
-        if (mutated) {
-          localStorage.setItem(tableName, JSON.stringify({ ...localObj, updated_at: configItem.updated_at }));
+        if (mutatedLocal) {
+          this.setLocalStorageBypass(tableName, JSON.stringify({ ...localObj, updated_at: configItem.updated_at }));
         }
+        return configItem;
+      };
+
+      let localData = [];
+      let mutated = false;
+
+      if (isSingleObject) {
+        localData = [readSingleLocalConfig()];
       } else {
         localData = JSON.parse(localStorage.getItem(tableName) || '[]');
         localData.forEach(item => {
@@ -1399,11 +1506,10 @@ class SyncManager {
           }
         });
         if (mutated) {
-          localStorage.setItem(tableName, JSON.stringify(localData));
+          this.setLocalStorageBypass(tableName, JSON.stringify(localData));
         }
       }
 
-      const localMap = new Map(localData.map(item => [String(item.id), item]));
       const lastSyncKey = `last_sync_${tableName}`;
       const lastSyncTime = localStorage.getItem(lastSyncKey) || new Date(0).toISOString();
       const newSyncTime = new Date().toISOString();
@@ -1411,6 +1517,13 @@ class SyncManager {
       // جلب السجلات من السحابة
       const { data: rawCloudData, error: fetchError } = await supabase.from(dbTableName).select('*');
       if (fetchError) throw fetchError;
+
+      // إعادة قراءة الوردية المحلية الحية بعد رجوع الشبكة لمنع سباق فتح وردية أثناء المزامنة
+      if (tableName === 'activeShift') {
+        localData = [readSingleLocalConfig()];
+      }
+
+      const localMap = new Map(localData.map(item => [String(item.id), item]));
 
       // تطبيع البيانات السحابية (استخراج الكائنات من عمود JSONB)
       const cloudData = (rawCloudData || []).map(cloudItem => {
@@ -1428,12 +1541,13 @@ class SyncManager {
 
       // 1. معالجة وتصنيف السجلات السحابية
       for (const cloudItem of cloudData) {
-        const localItem = localMap.get(String(cloudItem.id));
+        let localItem = localMap.get(String(cloudItem.id));
 
         if (!localItem) {
           // السجل موجود في السحاب وغير موجود محلياً
           if (tableName === 'activeShift') {
-            if (cloudItem && cloudItem.status === 'active') {
+            const cloudShiftId = cloudItem?.originalShiftId || (cloudItem?.id !== 'config' ? cloudItem?.id : null);
+            if (cloudItem && cloudItem.status === 'active' && !this.getCompletedLocalShift(cloudShiftId)) {
               updatedLocalData.push(cloudItem);
             }
           } else if (new Date(cloudItem.updated_at).getTime() > new Date(lastSyncTime).getTime()) {
@@ -1446,7 +1560,24 @@ class SyncManager {
         } else {
           // السجل موجود في الجهتين
           let useLocal = false;
-          if (isSingleObject) {
+          if (tableName === 'activeShift') {
+            const decision = this.resolveActiveShiftConflict(localItem, cloudItem);
+            useLocal = decision === 'local';
+            // إذا كان المحلي فارغاً لكن الوردية السحابية أُغلقت محلياً في سجل الورديات، نرفع حالة الإغلاق للسحاب
+            if (useLocal && !localItem.originalShiftId && cloudItem?.status === 'active') {
+              const cloudShiftId = cloudItem?.originalShiftId || (cloudItem?.id !== 'config' ? cloudItem?.id : null);
+              const completedLocal = this.getCompletedLocalShift(cloudShiftId);
+              if (completedLocal) {
+                localItem = {
+                  ...completedLocal,
+                  originalShiftId: completedLocal.id,
+                  id: 'config',
+                  status: 'completed',
+                  updated_at: completedLocal.updated_at || new Date().toISOString()
+                };
+              }
+            }
+          } else if (isSingleObject) {
             // التحقق من الحقول الفعلية (التي لا تشمل id و updated_at والمُعرفات البديلة)
             const cloudKeys = Object.keys(cloudItem).filter(k => k !== 'id' && k !== 'updated_at' && k !== 'originalShiftId' && k !== 'originalImagesId');
             const localKeys = Object.keys(localItem).filter(k => k !== 'id' && k !== 'updated_at' && k !== 'originalShiftId' && k !== 'originalImagesId');
@@ -1531,35 +1662,44 @@ class SyncManager {
         }
         
         if (tableName === 'activeShift') {
-          // Detect changes in active shift to publish start/end events to UI components
+          // فحص أخير للحالة الحية قبل الكتابة لمنع أي سباق إذا فُتحت وردية جديدة أثناء الرفع
           const oldShiftStr = localStorage.getItem('activeShift');
-          const oldShift = oldShiftStr ? JSON.parse(oldShiftStr) : null;
-          const wasActive = oldShift && oldShift.status === 'active';
-          const isActiveNow = cleanConfig && cleanConfig.status === 'active';
-          
-          localStorage.setItem(tableName, JSON.stringify(cleanConfig));
-          
-          // Publish UI state events
-          if (!wasActive && isActiveNow) {
-            console.log('⚡ [SyncManager] Shift started on another device, notifying UI:', cleanConfig.id);
-            try { publish(EVENTS.SHIFTS_CHANGED, { type: 'start', shift: cleanConfig }); } catch (_) {}
-            try { window.dispatchEvent(new CustomEvent('shiftStarted', { detail: { shiftId: cleanConfig.id } })); } catch (_) {}
-          } else if (wasActive && !isActiveNow) {
-            console.log('⚡ [SyncManager] Shift ended on another device, notifying UI:', oldShift.id);
-            try { publish(EVENTS.SHIFTS_CHANGED, { type: 'end', shift: oldShift }); } catch (_) {}
-            try { window.dispatchEvent(new CustomEvent('shiftEnded', { detail: { shiftId: oldShift.id } })); } catch (_) {}
-          } else if (wasActive && isActiveNow && JSON.stringify(oldShift) !== JSON.stringify(cleanConfig)) {
-            console.log('⚡ [SyncManager] Shift updated on another device, notifying UI:', cleanConfig.id);
-            try { publish(EVENTS.SHIFTS_CHANGED, { type: 'update', shift: cleanConfig }); } catch (_) {}
+          let oldShift = null;
+          try { oldShift = oldShiftStr ? JSON.parse(oldShiftStr) : null; } catch (_) {}
+
+          const finalDecision = this.resolveActiveShiftConflict(oldShift, cleanConfig);
+          const wasActive = Boolean(oldShift && oldShift.id && oldShift.status === 'active');
+          const isActiveNow = Boolean(cleanConfig && cleanConfig.id && cleanConfig.status === 'active');
+
+          // إذا كانت الوردية المحلية الحية الآن يجب أن تبقى (مثلاً فُتحت أثناء انتظار الشبكة)، لا نكتب فوقها
+          if (wasActive && finalDecision === 'local' && (!isActiveNow || String(oldShift.id) !== String(cleanConfig.id))) {
+            console.log('🛡️ [SyncManager] تم الحفاظ على الوردية المحلية النشطة وتجاهل الكتابة المتأخرة:', oldShift.id);
+          } else {
+            this.setLocalStorageBypass(tableName, JSON.stringify(cleanConfig));
+            storageOptimizer.clearCache('activeShift');
+            
+            // Publish UI state events
+            if (!wasActive && isActiveNow) {
+              console.log('⚡ [SyncManager] Shift started on another device, notifying UI:', cleanConfig.id);
+              try { publish(EVENTS.SHIFTS_CHANGED, { type: 'start', shift: cleanConfig }); } catch (_) {}
+              try { window.dispatchEvent(new CustomEvent('shiftStarted', { detail: { shiftId: cleanConfig.id } })); } catch (_) {}
+            } else if (wasActive && !isActiveNow) {
+              console.log('⚡ [SyncManager] Shift ended on another device, notifying UI:', oldShift.id);
+              try { publish(EVENTS.SHIFTS_CHANGED, { type: 'end', shift: oldShift }); } catch (_) {}
+              try { window.dispatchEvent(new CustomEvent('shiftEnded', { detail: { shiftId: oldShift.id } })); } catch (_) {}
+            } else if (wasActive && isActiveNow && JSON.stringify(oldShift) !== JSON.stringify(cleanConfig)) {
+              console.log('⚡ [SyncManager] Shift updated on another device, notifying UI:', cleanConfig.id);
+              try { publish(EVENTS.SHIFTS_CHANGED, { type: 'update', shift: cleanConfig }); } catch (_) {}
+            }
           }
         } else {
-          localStorage.setItem(tableName, JSON.stringify(cleanConfig));
+          this.setLocalStorageBypass(tableName, JSON.stringify(cleanConfig));
         }
       } else {
-        localStorage.setItem(tableName, JSON.stringify(updatedLocalData));
+        this.setLocalStorageBypass(tableName, JSON.stringify(updatedLocalData));
       }
 
-      localStorage.setItem(lastSyncKey, newSyncTime);
+      this.setLocalStorageBypass(lastSyncKey, newSyncTime);
 
       // إشعار واجهة المستخدم للتحديث الفوري للبيانات المعروضة
       window.dispatchEvent(new CustomEvent('dataUpdated', { detail: { type: tableName } }));
@@ -1567,8 +1707,6 @@ class SyncManager {
     } catch (e) {
       console.error(`خطأ في مزامنة جدول LocalStorage ${tableName}:`, e);
       throw e;
-    } finally {
-      window.__bypass_sync_proxy__ = false;
     }
   }
 }

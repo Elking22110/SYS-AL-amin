@@ -617,31 +617,6 @@
       "parentId": null
     },
     {
-      "id": "طقم حمام جوليت",
-      "name": "طقم حمام جوليت",
-      "parentId": "جوليت صيني"
-    },
-    {
-      "id": "حوض بالعامود جوليت",
-      "name": "حوض بالعامود جوليت",
-      "parentId": "جوليت صيني"
-    },
-    {
-      "id": "كومبنيشن جوليت",
-      "name": "كومبنيشن جوليت",
-      "parentId": "جوليت صيني"
-    },
-    {
-      "id": "سيديلى جوليت",
-      "name": "سيديلى جوليت",
-      "parentId": "جوليت صيني"
-    },
-    {
-      "id": "سلبسات بلدي جوليت",
-      "name": "سلبسات بلدي جوليت",
-      "parentId": "جوليت صيني"
-    },
-    {
       "id": "مكن كومبينيشمن",
       "name": "مكن كومبينيشمن",
       "parentId": null
@@ -917,6 +892,11 @@
       "name": "قطع 50م كيسيل",
       "parent_id": "كيسيل",
       "parentId": "كيسيل"
+    },
+    {
+      "id": "sub_juliet_chinese",
+      "name": "جوليت صيني",
+      "parentId": "جوليت صيني"
     }
   ],
   "products": [
@@ -7685,7 +7665,7 @@
       "id": 50093,
       "name": "طابق بانيو GOLD",
       "price": 1650,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7696,7 +7676,7 @@
       "id": 50094,
       "name": "طابق بانيو اخضر Huaye - HY",
       "price": 650,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7707,7 +7687,7 @@
       "id": 50095,
       "name": "طابق بانيو تاتش Huaye 2 اخضر",
       "price": 950,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5
@@ -7716,7 +7696,7 @@
       "id": 50096,
       "name": "طابق بانيو احمر Huaye تاتش",
       "price": 900,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5
@@ -7725,7 +7705,7 @@
       "id": 50097,
       "name": "طابق بانيو بنى 2 Huaye تاتش",
       "price": 1200,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5
@@ -7734,7 +7714,7 @@
       "id": 50098,
       "name": "طابق حوض تاتش Huaye - HY - 405",
       "price": 220,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5
@@ -7743,7 +7723,7 @@
       "id": 50099,
       "name": "طابق حوض تاتش STAR",
       "price": 200,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7754,7 +7734,7 @@
       "id": 50100,
       "name": "طابق حوض تاتش Ibn Sina",
       "price": 200,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5
@@ -7763,7 +7743,7 @@
       "id": 50101,
       "name": "طابق بانيو تاتش Huaye",
       "price": 245,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7774,7 +7754,7 @@
       "id": 50102,
       "name": "طابق بانيو ALITALIA",
       "price": 170,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7785,7 +7765,7 @@
       "id": 50103,
       "name": "طابق بانيو ELTURKEY",
       "price": 170,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7796,7 +7776,7 @@
       "id": 50104,
       "name": "طابق حوض تاتش GOLDEN ARROW",
       "price": 160,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7807,7 +7787,7 @@
       "id": 50105,
       "name": "طابق بانيو تاتش استانلس",
       "price": 100,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7818,7 +7798,7 @@
       "id": 50106,
       "name": "طابق بانيو تاتش GOLDEN ARROW",
       "price": 220,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7829,7 +7809,7 @@
       "id": 50107,
       "name": "طابق بانيو 2 تاتش Vidmar",
       "price": 1050,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7840,7 +7820,7 @@
       "id": 50108,
       "name": "طبة بانيو سدادة",
       "price": 25,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7851,7 +7831,7 @@
       "id": 50109,
       "name": "صباغ بانيو تاتش",
       "price": 25,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5
@@ -7860,7 +7840,7 @@
       "id": 50110,
       "name": "غطاء بانيو تاتش",
       "price": 35,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7871,7 +7851,7 @@
       "id": 50111,
       "name": "اولسية بانيو تاتش",
       "price": 15,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5,
@@ -7882,7 +7862,7 @@
       "id": 50112,
       "name": "سوستة بانيو - صامولة نحاس GF",
       "price": 110,
-      "mainCategoryId": "مجموعه دروفت +ايديال",
+      "mainCategoryId": "غطاء بلاعات",
       "subCategoryId": "طابق بانيو + حوض",
       "stock": 100,
       "minStock": 5
@@ -15750,58 +15730,83 @@
     },
     {
       "id": 150001,
-      "name": "حوض وش ٤٥ سم",
+      "name": "حوض وش 45 سم",
       "price": 350,
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
       "minStock": 5,
       "barcode": "AL.1000",
-      "sku": ".1000"
+      "sku": ".1000",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#0284c7",
+      "sort_order": 1
     },
     {
       "id": 150002,
-      "name": "كابولى حوض 45سم",
+      "name": "كابولي حوض 45سم",
       "price": 95,
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
       "minStock": 5,
       "barcode": "AL.1004",
-      "sku": ".1004"
+      "sku": ".1004",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#2563eb",
+      "sort_order": 2
     },
     {
       "id": 150003,
-      "name": "كابولى حوض ٥٢ سم",
+      "name": "كابولي حوض 52 سم",
       "price": 85,
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
       "minStock": 5,
       "barcode": "AL.1005",
-      "sku": ".1005"
+      "sku": ".1005",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#991b1b",
+      "sort_order": 3
     },
     {
       "id": 150004,
-      "name": "قاعده جليت كامله",
+      "name": "قاعده جوليت كامله",
       "price": 0,
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
       "minStock": 5,
       "barcode": "AL.1388",
-      "sku": ".1388"
+      "sku": ".1388",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#1e293b",
+      "sort_order": 4
     },
     {
       "id": 150005,
-      "name": "حوض وش ٥٢ سم",
+      "name": "حوض وش 52 سم",
       "price": 430,
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
       "minStock": 5,
       "barcode": "AL.999",
-      "sku": ".999"
+      "sku": ".999",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#991b1b",
+      "sort_order": 5
     },
     {
       "id": 150006,
@@ -15810,7 +15815,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#1e293b",
+      "barcode": "AL.150006",
+      "sku": ".150006",
+      "sort_order": 6
     },
     {
       "id": 150007,
@@ -15819,7 +15831,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#1e293b",
+      "barcode": "AL.150007",
+      "sku": ".150007",
+      "sort_order": 7
     },
     {
       "id": 150008,
@@ -15828,7 +15847,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#16a34a",
+      "barcode": "AL.150008",
+      "sku": ".150008",
+      "sort_order": 8
     },
     {
       "id": 150009,
@@ -15839,7 +15865,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL6601001",
-      "sku": "6601001"
+      "sku": "6601001",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#6b21a8",
+      "sort_order": 9
     },
     {
       "id": 150010,
@@ -15850,7 +15881,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL66010010",
-      "sku": "66010010"
+      "sku": "66010010",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#6b21a8",
+      "sort_order": 10
     },
     {
       "id": 150011,
@@ -15861,7 +15897,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL66010011",
-      "sku": "66010011"
+      "sku": "66010011",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#eab308",
+      "sort_order": 11
     },
     {
       "id": 150012,
@@ -15872,7 +15913,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL66010012",
-      "sku": "66010012"
+      "sku": "66010012",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#6b21a8",
+      "sort_order": 12
     },
     {
       "id": 150013,
@@ -15881,7 +15927,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#0d9488",
+      "barcode": "AL.150013",
+      "sku": ".150013",
+      "sort_order": 13
     },
     {
       "id": 150014,
@@ -15892,7 +15945,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL66010014",
-      "sku": "66010014"
+      "sku": "66010014",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#2563eb",
+      "sort_order": 14
     },
     {
       "id": 150015,
@@ -15903,7 +15961,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL66010015",
-      "sku": "66010015"
+      "sku": "66010015",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#6b21a8",
+      "sort_order": 15
     },
     {
       "id": 150016,
@@ -15914,7 +15977,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL66010016",
-      "sku": "66010016"
+      "sku": "66010016",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#ef4444",
+      "sort_order": 16
     },
     {
       "id": 150017,
@@ -15923,7 +15991,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#ef4444",
+      "barcode": "AL.150017",
+      "sku": ".150017",
+      "sort_order": 17
     },
     {
       "id": 150018,
@@ -15932,7 +16007,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#ef4444",
+      "barcode": "AL.150018",
+      "sku": ".150018",
+      "sort_order": 18
     },
     {
       "id": 150019,
@@ -15943,7 +16025,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL6601002",
-      "sku": "6601002"
+      "sku": "6601002",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#2563eb",
+      "sort_order": 19
     },
     {
       "id": 150020,
@@ -15952,7 +16039,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#0d9488",
+      "barcode": "AL.150020",
+      "sku": ".150020",
+      "sort_order": 20
     },
     {
       "id": 150021,
@@ -15963,7 +16057,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL6601004",
-      "sku": "6601004"
+      "sku": "6601004",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#6b21a8",
+      "sort_order": 21
     },
     {
       "id": 150022,
@@ -15974,7 +16073,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL6601005",
-      "sku": "6601005"
+      "sku": "6601005",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#eab308",
+      "sort_order": 22
     },
     {
       "id": 150023,
@@ -15985,7 +16089,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL6601006",
-      "sku": "6601006"
+      "sku": "6601006",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#eab308",
+      "sort_order": 23
     },
     {
       "id": 150024,
@@ -15996,7 +16105,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL6601007",
-      "sku": "6601007"
+      "sku": "6601007",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#6b21a8",
+      "sort_order": 24
     },
     {
       "id": 150025,
@@ -16005,7 +16119,14 @@
       "mainCategoryId": "جوليت صيني",
       "subCategoryId": "جوليت صيني",
       "stock": 100,
-      "minStock": 5
+      "minStock": 5,
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#0d9488",
+      "barcode": "AL.150025",
+      "sku": ".150025",
+      "sort_order": 25
     },
     {
       "id": 150026,
@@ -16016,7 +16137,12 @@
       "stock": 100,
       "minStock": 5,
       "barcode": "AL6601009",
-      "sku": "6601009"
+      "sku": "6601009",
+      "costPrice": 0,
+      "category": "جوليت صيني",
+      "subCategory": "جوليت صيني",
+      "customColor": "#2563eb",
+      "sort_order": 26
     },
     {
       "id": 160001,

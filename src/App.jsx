@@ -61,7 +61,7 @@ function MainAppShell() {
     syncManager.startAutoSync();
 
     // Redirection Guard: ensure valid page path
-    const validPaths = ['/', '/pos', '/products', '/reports', '/customers', '/suppliers', '/shifts', '/expenses', '/settings', '/profile'];
+    const validPaths = ['/', '/pos', '/products', '/reports', '/customers', '/suppliers', '/expenses', '/settings', '/profile'];
     if (!validPaths.some(p => location.pathname === p || location.pathname.startsWith(p + '/'))) {
       navigate('/', { replace: true });
     }
@@ -91,13 +91,22 @@ function MainAppShell() {
           case '5': event.preventDefault(); navigate('/customers'); break;
           case '6': event.preventDefault(); navigate('/suppliers'); break;
           case '7': event.preventDefault(); navigate('/settings'); break;
-          case '8': event.preventDefault(); navigate('/shifts'); break;
+          case '9': event.preventDefault(); navigate('/expenses'); break;
           default: break;
         }
       }
       if (event.key === 'F1') {
         event.preventDefault();
-        alert('اختصارات لوحة المفاتيح:\n\nCtrl+1: لوحة التحكم\nCtrl+2: نقطة البيع\nCtrl+3: المنتجات\nCtrl+4: التقارير\nCtrl+5: العملاء\nCtrl+6: الموردين\nCtrl+7: الإعدادات\n\nF1: عرض هذه المساعدة');
+        try {
+          window.dispatchEvent(new CustomEvent('appNotification', {
+            detail: {
+              type: 'info',
+              title: 'اختصارات لوحة المفاتيح',
+              message: 'Ctrl+1: لوحة التحكم | Ctrl+2: نقطة البيع | Ctrl+3: المنتجات | Ctrl+4: التقارير | Ctrl+5: العملاء | Ctrl+6: الموردين | Ctrl+7: الإعدادات | Ctrl+9: المصروفات',
+              duration: 7000
+            }
+          }));
+        } catch (_) {}
       }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -123,6 +132,8 @@ function MainAppShell() {
     };
     initDatabase();
     StorageMonitor.init();
+    // تحرير مساحة localStorage من نسخة dataBackup الضخمة القديمة فور التشغيل
+    DataValidator.createBackup();
 
     const validation = DataValidator.validateStoredData();
     if (!validation.isValid) {
@@ -181,11 +192,11 @@ function MainAppShell() {
               <Route path="/pos" element={<ProtectedRoute requiredPermission="pos_access"><POS /></ProtectedRoute>} />
               <Route path="/products" element={<ProtectedRoute requiredPermission="manage_products"><Products /></ProtectedRoute>} />
               <Route path="/reports" element={<ProtectedRoute requiredPermission="view_reports"><Reports /></ProtectedRoute>} />
-              <Route path="/customers" element={<ProtectedRoute requiredPermission="manage_customers"><Customers /></ProtectedRoute>} />
-              <Route path="/customers/:id" element={<ProtectedRoute requiredPermission="manage_customers"><CustomerDetails /></ProtectedRoute>} />
-              <Route path="/suppliers" element={<ProtectedRoute requiredPermission="manage_customers"><Suppliers /></ProtectedRoute>} />
-              <Route path="/suppliers/:id" element={<ProtectedRoute requiredPermission="manage_customers"><SupplierDetails /></ProtectedRoute>} />
-              <Route path="/shifts" element={<ProtectedRoute requiredPermission="manage_shifts"><Shifts /></ProtectedRoute>} />
+              <Route path="/customers" element={<ProtectedRoute requiredPermission="customer_access"><Customers /></ProtectedRoute>} />
+              <Route path="/customers/:id" element={<ProtectedRoute requiredPermission="customer_access"><CustomerDetails /></ProtectedRoute>} />
+              <Route path="/suppliers" element={<ProtectedRoute requiredPermission="customer_access"><Suppliers /></ProtectedRoute>} />
+              <Route path="/suppliers/:id" element={<ProtectedRoute requiredPermission="customer_access"><SupplierDetails /></ProtectedRoute>} />
+              <Route path="/shifts" element={<Navigate to="/pos" replace />} />
               <Route path="/expenses" element={<ProtectedRoute requiredPermission="view_reports"><Expenses /></ProtectedRoute>} />
               <Route path="/settings" element={<ProtectedRoute requiredRole="admin"><Settings /></ProtectedRoute>} />
               <Route path="/profile" element={<ProtectedRoute><UserProfile /></ProtectedRoute>} />

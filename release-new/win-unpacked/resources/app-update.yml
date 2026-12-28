@@ -1,0 +1,4 @@
+owner: your-username
+repo: pos-system-modern-ui
+provider: github
+updaterCacheDirName: pos-system-modern-ui-updater

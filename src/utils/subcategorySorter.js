@@ -73,6 +73,12 @@ export const KESSEL_HISTORICAL_POS = {
   "40171": 151, "40180": 152, "40181": 153, "40182": 154, "40183": 155
 };
 
+export const JULIET_HISTORICAL_POS = {
+  "150001": 1, "150002": 2, "150003": 3, "150004": 4, "150005": 5, "150006": 6, "150007": 7, "150008": 8, "150009": 9, "150010": 10,
+  "150011": 11, "150012": 12, "150013": 13, "150014": 14, "150015": 15, "150016": 16, "150017": 17, "150018": 18, "150019": 19, "150020": 20,
+  "150021": 21, "150022": 22, "150023": 23, "150024": 24, "150025": 25, "150026": 26
+};
+
 /**
  * Parse actual numeric inch size from subcategory name.
  * Returns numeric value (e.g. 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0) or 999 if N/A.
@@ -235,6 +241,7 @@ export function sortProductsByHistoricalOrder(products = [], mainCategoryName = 
   const mainLower = (mainCategoryName || '').toLowerCase();
   const isSmart = mainLower.includes('اسمارت') || mainLower.includes('سمارت');
   const isKessel = mainLower.includes('كيسيل') || mainLower.includes('كيسل');
+  const isJuliet = mainLower.includes('جوليت');
 
   return [...products].sort((a, b) => {
     const subA = a.computedSubCategory || a.sub_category_id || a.subCategoryId || '';
@@ -267,6 +274,10 @@ export function sortProductsByHistoricalOrder(products = [], mainCategoryName = 
     } else if (isKessel) {
       const posA = KESSEL_HISTORICAL_POS[String(a.id)] || 999999;
       const posB = KESSEL_HISTORICAL_POS[String(b.id)] || 999999;
+      if (posA !== posB) return posA - posB;
+    } else if (isJuliet) {
+      const posA = JULIET_HISTORICAL_POS[String(a.id)] ?? (a.sort_order !== undefined && a.sort_order !== null ? Number(a.sort_order) : 999999);
+      const posB = JULIET_HISTORICAL_POS[String(b.id)] ?? (b.sort_order !== undefined && b.sort_order !== null ? Number(b.sort_order) : 999999);
       if (posA !== posB) return posA - posB;
     }
 

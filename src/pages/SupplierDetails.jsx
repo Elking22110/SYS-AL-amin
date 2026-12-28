@@ -15,7 +15,7 @@ import {
     AlertTriangle
 } from 'lucide-react';
 import soundManager from '../utils/soundManager.js';
-import { formatDate, getCurrentDate } from '../utils/dateUtils.js';
+import { formatDate, getCurrentDate, getLocalDateString } from '../utils/dateUtils.js';
 import safeMath from '../utils/safeMath.js';
 import { publish, subscribe, EVENTS } from '../utils/observerManager';
 
@@ -73,22 +73,29 @@ const SupplierDetails = () => {
     }, [id]);
 
     const loadData = () => {
+        const idStr = String(id ?? '');
+        const sortNewest = (a, b) => {
+            const na = Number(a?.id), nb = Number(b?.id);
+            if (Number.isFinite(na) && Number.isFinite(nb)) return nb - na;
+            return String(b?.date || b?.id || '').localeCompare(String(a?.date || a?.id || ''));
+        };
+
         // Load Supplier Data
         const suppliersData = JSON.parse(localStorage.getItem('suppliers') || '[]');
-        const currentSupplier = suppliersData.find(s => s.id.toString() === id);
+        const currentSupplier = suppliersData.find(s => s && String(s.id ?? '') === idStr);
         if (currentSupplier) {
             setSupplier(currentSupplier);
         }
 
         // Load Supplies
         const allSupplies = JSON.parse(localStorage.getItem('supplier_supplies') || '[]');
-        const supplierSupplies = allSupplies.filter(s => s.supplierId.toString() === id);
-        setSupplies(supplierSupplies.sort((a, b) => b.id - a.id));
+        const supplierSupplies = allSupplies.filter(s => s && String(s.supplierId ?? '') === idStr);
+        setSupplies([...supplierSupplies].sort(sortNewest));
 
         // Load Payments
         const allPayments = JSON.parse(localStorage.getItem('supplier_payments') || '[]');
-        const supplierPayments = allPayments.filter(p => p.supplierId.toString() === id);
-        setPayments(supplierPayments.sort((a, b) => b.id - a.id));
+        const supplierPayments = allPayments.filter(p => p && String(p.supplierId ?? '') === idStr);
+        setPayments([...supplierPayments].sort(sortNewest));
     };
 
     const calculateTotalSuppliesValue = () => {
@@ -121,10 +128,15 @@ const SupplierDetails = () => {
 
         const totalPrice = safeMath.multiply(qty, price);
 
+        if (paid > totalPrice) {
+            alert("المبلغ المدفوع لا يمكن أن يكون أكبر من إجمالي قيمة التوريدة");
+            return;
+        }
+
         const supply = {
             id: Date.now(),
             supplierId: id,
-            date: getCurrentDate().split('T')[0],
+            date: getLocalDateString(),
             productName: newSupply.productName,
             quantity: qty,
             unitPrice: price,
@@ -160,7 +172,7 @@ const SupplierDetails = () => {
         };
         productsData.push(newProduct);
         localStorage.setItem('products', JSON.stringify(productsData));
-        publish('PRODUCTS_CHANGED', { type: 'add' });
+        publish(EVENTS.PRODUCTS_CHANGED, { type: 'add' });
 
         // Update supplier global stats
         updateSupplierStats(id, totalPrice);
@@ -192,7 +204,7 @@ const SupplierDetails = () => {
         const payment = {
             id: Date.now(),
             supplierId: id,
-            date: getCurrentDate().split('T')[0],
+            date: getLocalDateString(),
             amount: amount,
             paymentMethod: newPayment.paymentMethod,
             notes: newPayment.notes
@@ -223,7 +235,7 @@ const SupplierDetails = () => {
                 const productsData = JSON.parse(localStorage.getItem('products') || '[]');
                 const filteredProducts = productsData.filter(p => p.supplyId !== supplyId);
                 localStorage.setItem('products', JSON.stringify(filteredProducts));
-                publish('PRODUCTS_CHANGED', { type: 'delete' });
+                publish(EVENTS.PRODUCTS_CHANGED, { type: 'delete' });
 
                 // Refill supplier stats (subtraction)
                 updateSupplierStats(id, -supplyToDelete.totalPrice);
@@ -249,7 +261,7 @@ const SupplierDetails = () => {
 
     const updateSupplierStats = (supplierId, additionalSpent) => {
         const suppliersData = JSON.parse(localStorage.getItem('suppliers') || '[]');
-        const index = suppliersData.findIndex(s => s.id.toString() === supplierId);
+        const index = suppliersData.findIndex(s => s && String(s.id ?? '') === String(supplierId ?? ''));
         if (index !== -1) {
             const s = suppliersData[index];
             // If positive we add an order count (+1) and add to totalSpent, 
@@ -275,7 +287,15 @@ const SupplierDetails = () => {
                 <div className="absolute inset-0 overflow-hidden">
                     <div className="absolute -top-40 -right-40 w-96 h-96 bg-purple-500 rounded-full mix-blend-multiply filter blur-3xl opacity-3 animate-float"></div>
                 </div>
-                <div className="text-slate-800 text-xl">جاري تحميل بيانات المورد... أو المورد غير موجود.</div>
+                <div className="bg-white p-8 rounded-2xl shadow-xl text-center space-y-4">
+                    <div className="text-slate-800 text-xl font-bold">جاري تحميل بيانات المورد... أو المورد غير موجود.</div>
+                    <button
+                        onClick={() => navigate('/suppliers')}
+                        className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-sm font-bold transition-colors cursor-pointer"
+                    >
+                        العودة لقائمة الموردين
+                    </button>
+                </div>
             </div>
         );
     }
@@ -343,20 +363,20 @@ const SupplierDetails = () => {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 lg:gap-6">
                     <div className="glass-card p-6 flex flex-col items-center justify-center relative overflow-hidden group">
                         <div className="absolute inset-0 bg-blue-500 opacity-0 group-hover:opacity-10 transition-opacity duration-300"></div>
-                        <DollarSign className="h-10 w-10 text-blue-400 mb-2" />
-                        <p className="text-sm text-blue-200">إجمالي التوريدات كقيمة</p>
+                        <DollarSign className="h-10 w-10 text-blue-600 mb-2" />
+                        <p className="text-sm font-semibold text-blue-700">إجمالي التوريدات كقيمة</p>
                         <h3 className="text-2xl lg:text-3xl font-bold text-slate-800 mt-1">{calculateTotalSuppliesValue().toLocaleString('en-US')} ج.م</h3>
                     </div>
                     <div className="glass-card p-6 flex flex-col items-center justify-center relative overflow-hidden group">
                         <div className="absolute inset-0 bg-green-500 opacity-0 group-hover:opacity-10 transition-opacity duration-300"></div>
-                        <CreditCard className="h-10 w-10 text-green-400 mb-2" />
-                        <p className="text-sm text-green-200">إجمالي المدفوع للمورد</p>
+                        <CreditCard className="h-10 w-10 text-green-600 mb-2" />
+                        <p className="text-sm font-semibold text-green-700">إجمالي المدفوع للمورد</p>
                         <h3 className="text-2xl lg:text-3xl font-bold text-slate-800 mt-1">{calculateTotalPaid().toLocaleString('en-US')} ج.م</h3>
                     </div>
                     <div className="glass-card p-6 flex flex-col items-center justify-center relative overflow-hidden group">
                         <div className="absolute inset-0 bg-orange-500 opacity-0 group-hover:opacity-10 transition-opacity duration-300"></div>
-                        <Package className="h-10 w-10 text-orange-400 mb-2" />
-                        <p className="text-sm text-orange-200">عدد التوريدات القادمة</p>
+                        <Package className="h-10 w-10 text-orange-600 mb-2" />
+                        <p className="text-sm font-semibold text-orange-700">عدد التوريدات</p>
                         <h3 className="text-2xl lg:text-3xl font-bold text-slate-800 mt-1">{supplies.length}</h3>
                     </div>
                 </div>
@@ -366,13 +386,13 @@ const SupplierDetails = () => {
                     <div className="flex space-x-2 rtl:space-x-reverse mb-4 md:mb-0">
                         <button
                             onClick={() => setActiveTab('supplies')}
-                            className={`px-4 py-2 rounded-lg font-bold transition-all ${activeTab === 'supplies' ? 'bg-blue-600 text-slate-800' : 'text-blue-200 hover:bg-white hover:bg-opacity-10'}`}
+                            className={`px-4 py-2 rounded-lg font-bold transition-all cursor-pointer ${activeTab === 'supplies' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-700 bg-slate-100 hover:bg-slate-200'}`}
                         >
                             سجل التوريدات
                         </button>
                         <button
                             onClick={() => setActiveTab('payments')}
-                            className={`px-4 py-2 rounded-lg font-bold transition-all ${activeTab === 'payments' ? 'bg-green-600 text-slate-800' : 'text-green-200 hover:bg-white hover:bg-opacity-10'}`}
+                            className={`px-4 py-2 rounded-lg font-bold transition-all cursor-pointer ${activeTab === 'payments' ? 'bg-green-600 text-white shadow-sm' : 'text-slate-700 bg-slate-100 hover:bg-slate-200'}`}
                         >
                             سجل المدفوعات (السداد)
                         </button>
@@ -394,7 +414,7 @@ const SupplierDetails = () => {
                                 soundManager.play('openWindow');
                                 setShowPaymentModal(true);
                             }}
-                            className="bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-slate-800 flex items-center px-4 py-2 rounded-lg font-bold shadow-lg"
+                            className="bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white flex items-center px-4 py-2 rounded-lg font-bold shadow-lg cursor-pointer"
                         >
                             <CreditCard className="h-5 w-5 ml-2" />
                             سداد دفعة
@@ -425,14 +445,14 @@ const SupplierDetails = () => {
                                         {supplies.map(supply => (
                                             <tr key={supply.id} className="hover:bg-white hover:bg-opacity-10 transition-colors">
                                                 <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-700">{supply.date}</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-blue-300">{supply.productName}</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-orange-300">{supply.quantity} كجم</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-green-300">{supply.unitPrice.toLocaleString('en-US')} ج.م</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-slate-800 bg-white bg-opacity-5 rounded-md">{supply.totalPrice.toLocaleString('en-US')} ج.م</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-emerald-300">{supply.paidAmount.toLocaleString('en-US')} ج.م</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-red-300">{supply.remainingAmount.toLocaleString('en-US')} ج.م</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-red-400 bg-red-900 bg-opacity-20 rounded-md">
-                                                    {supply.wasteQuantity || 0} كجم
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-blue-700">{supply.productName}</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-orange-700 font-semibold">{supply.quantity}</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-green-700 font-semibold">{Number(supply.unitPrice || 0).toLocaleString('en-US')} ج.م</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-slate-800 bg-slate-50 rounded-md">{Number(supply.totalPrice || 0).toLocaleString('en-US')} ج.م</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-emerald-700 font-semibold">{Number(supply.paidAmount || 0).toLocaleString('en-US')} ج.م</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-red-600 font-bold">{Number(supply.remainingAmount || 0).toLocaleString('en-US')} ج.م</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-red-700 bg-red-50 rounded-md">
+                                                    {supply.wasteQuantity || 0}
                                                 </td>
                                                 <td className="px-6 py-4 whitespace-nowrap text-sm">
                                                     <button
@@ -447,7 +467,7 @@ const SupplierDetails = () => {
                                         ))}
                                         {supplies.length === 0 && (
                                             <tr>
-                                                <td colSpan="8" className="px-6 py-8 text-center text-slate-500">لا توجد توريدات مسجلة لهذا المورد بعد.</td>
+                                                <td colSpan="9" className="px-6 py-8 text-center text-slate-500">لا توجد توريدات مسجلة لهذا المورد بعد.</td>
                                             </tr>
                                         )}
                                     </tbody>
@@ -473,15 +493,17 @@ const SupplierDetails = () => {
                                     <tbody className="divide-y divide-white divide-opacity-20">
                                         {payments.map(payment => (
                                             <tr key={payment.id} className="hover:bg-white hover:bg-opacity-10 transition-colors">
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">#{payment.id.toString().slice(-6)}</td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">#{String(payment.id ?? '').slice(-6)}</td>
                                                 <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-700">{payment.date}</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-green-400 bg-green-500 bg-opacity-10 rounded-md">
-                                                    {payment.amount.toLocaleString('en-US')} ج.م
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-green-700 bg-green-50 rounded-md">
+                                                    {Number(payment.amount || 0).toLocaleString('en-US')} ج.م
                                                 </td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-blue-300 bg-blue-500 bg-opacity-10 rounded-full inline-flex mt-2 ml-4">
-                                                    {payment.paymentMethod}
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                                    <span className="inline-flex px-3 py-1 rounded-full bg-blue-100 text-blue-800 font-semibold text-xs">
+                                                        {payment.paymentMethod}
+                                                    </span>
                                                 </td>
-                                                <td className="px-6 py-4 text-sm text-purple-200">{payment.notes || '-'}</td>
+                                                <td className="px-6 py-4 text-sm text-slate-700">{payment.notes || '-'}</td>
                                                 <td className="px-6 py-4 whitespace-nowrap text-sm">
                                                     <button
                                                         onClick={() => handleDeletePayment(payment.id)}
@@ -510,17 +532,17 @@ const SupplierDetails = () => {
             {/* Add Supply Modal */}
             {showSupplyModal && (
                 <div className="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[9999] backdrop-blur-sm">
-                    <div className="glass-card p-6 w-full max-w-lg mx-4">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 w-full max-w-lg mx-4">
                         <h2 className="text-xl font-bold text-slate-800 mb-4 flex items-center">
-                            <Package className="h-6 w-6 ml-2 text-blue-400" />
+                            <Package className="h-6 w-6 ml-2 text-blue-600" />
                             إضافة توريدة جديدة
                         </h2>
                         <div className="space-y-4">
                             <div>
-                                <label className="block text-sm font-medium text-purple-200 mb-1">اسم المنتج</label>
+                                <label className="block text-sm font-semibold text-slate-700 mb-1">اسم الصنف / المنتج</label>
                                 <input
                                     type="text"
-                                    placeholder="مثال: قطن مصري فاخر"
+                                    placeholder="مثال: مواسير 1 بوصة أو خلاط حوض"
                                     value={newSupply.productName}
                                     onChange={(e) => setNewSupply({ ...newSupply, productName: e.target.value })}
                                     className="input-modern w-full px-3 py-2 text-right"
@@ -528,50 +550,53 @@ const SupplierDetails = () => {
                             </div>
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-sm font-medium text-purple-200 mb-1">الكمية بالكيلو (كجم)</label>
+                                    <label className="block text-sm font-semibold text-slate-700 mb-1">الكمية</label>
                                     <input
                                         type="number"
                                         min="0"
                                         step="any"
                                         value={newSupply.quantity}
                                         onChange={(e) => setNewSupply({ ...newSupply, quantity: e.target.value })}
-                                        className="input-modern w-full px-3 py-2 text-right direction-ltr"
+                                        className="input-modern w-full px-3 py-2 text-right"
+                                        dir="ltr"
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-sm font-medium text-purple-200 mb-1">سعر الكيلو</label>
+                                    <label className="block text-sm font-semibold text-slate-700 mb-1">سعر الوحدة (ج.م)</label>
                                     <input
                                         type="number"
                                         min="0"
                                         step="any"
                                         value={newSupply.unitPrice}
                                         onChange={(e) => setNewSupply({ ...newSupply, unitPrice: e.target.value })}
-                                        className="input-modern w-full px-3 py-2 text-right direction-ltr"
+                                        className="input-modern w-full px-3 py-2 text-right"
+                                        dir="ltr"
                                     />
                                 </div>
                             </div>
 
-                            <div className="p-3 bg-white bg-opacity-5 rounded-lg border border-blue-500 border-opacity-30 flex justify-between items-center">
-                                <span className="text-slate-600 font-medium">الإجمالي المحسوب:</span>
-                                <span className="text-2xl font-bold text-slate-800">{newSupplyTotal.toLocaleString('en-US')} ج.م</span>
+                            <div className="p-3 bg-blue-50 rounded-lg border border-blue-200 flex justify-between items-center">
+                                <span className="text-slate-700 font-semibold">الإجمالي المحسوب:</span>
+                                <span className="text-2xl font-bold text-slate-900">{newSupplyTotal.toLocaleString('en-US')} ج.م</span>
                             </div>
 
                             <div>
-                                <label className="block text-sm font-medium text-purple-200 mb-1">المبلغ المدفوع (الآن)</label>
+                                <label className="block text-sm font-semibold text-slate-700 mb-1">المبلغ المدفوع (الآن)</label>
                                 <input
                                     type="number"
                                     min="0"
                                     step="any"
                                     value={newSupply.paidAmount}
                                     onChange={(e) => setNewSupply({ ...newSupply, paidAmount: e.target.value })}
-                                    className="input-modern w-full px-3 py-2 text-right direction-ltr"
+                                    className="input-modern w-full px-3 py-2 text-right"
+                                    dir="ltr"
                                 />
                             </div>
 
                             {newSupplyRemaining > 0 && (
-                                <div className="text-sm text-orange-300 flex items-center">
-                                    <AlertTriangle className="h-4 w-4 ml-1" />
-                                    المتبقي الآجل سيضاف لمديونية المورد: <strong>{newSupplyRemaining.toLocaleString('en-US')} ج.م</strong>
+                                <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 flex items-center">
+                                    <AlertTriangle className="h-4 w-4 ml-1 shrink-0 text-amber-600" />
+                                    المتبقي الآجل سيضاف لمديونية المورد: <strong className="mr-1">{newSupplyRemaining.toLocaleString('en-US')} ج.م</strong>
                                 </div>
                             )}
                         </div>
@@ -579,7 +604,7 @@ const SupplierDetails = () => {
                         <div className="flex justify-end space-x-3 rtl:space-x-reverse mt-6">
                             <button
                                 onClick={() => { soundManager.play('closeWindow'); setShowSupplyModal(false); }}
-                                className="px-4 py-2 text-purple-200 hover:text-slate-800 transition-colors"
+                                className="px-4 py-2 text-slate-600 hover:text-slate-900 font-semibold transition-colors cursor-pointer"
                             >
                                 إلغاء
                             </button>
@@ -596,21 +621,21 @@ const SupplierDetails = () => {
 
             {/* Record Payment Modal */}
             {showPaymentModal && (
-                <div className="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[9999] backdrop-blur-sm">
-                    <div className="glass-card p-6 w-full max-w-md mx-4">
+                <div className="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center z-[9999] backdrop-blur-sm">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 w-full max-w-md mx-4">
                         <h2 className="text-xl font-bold text-slate-800 mb-4 flex items-center">
-                            <CreditCard className="h-6 w-6 ml-2 text-green-400" />
+                            <CreditCard className="h-6 w-6 ml-2 text-green-600" />
                             سداد دفعة مالية
                         </h2>
 
-                        <div className="bg-red-500 bg-opacity-20 p-3 rounded-lg border border-red-500 mb-4 flex justify-between">
-                            <span className="text-red-200">المديونية الحالية المستحقة:</span>
-                            <span className="text-red-400 font-bold">{totalRemaining.toLocaleString('en-US')} ج.م</span>
+                        <div className="bg-red-50 p-3 rounded-lg border border-red-200 mb-4 flex justify-between">
+                            <span className="text-red-800 font-semibold">المديونية الحالية المستحقة:</span>
+                            <span className="text-red-700 font-bold">{totalRemaining.toLocaleString('en-US')} ج.م</span>
                         </div>
 
                         <div className="space-y-4">
                             <div>
-                                <label className="block text-sm font-medium text-purple-200 mb-1">المبلغ المسدد</label>
+                                <label className="block text-sm font-semibold text-slate-700 mb-1">المبلغ المسدد</label>
                                 <input
                                     type="number"
                                     min="0"
@@ -618,11 +643,12 @@ const SupplierDetails = () => {
                                     placeholder="0.00"
                                     value={newPayment.amount}
                                     onChange={(e) => setNewPayment({ ...newPayment, amount: e.target.value })}
-                                    className="input-modern w-full px-3 py-2 text-right direction-ltr font-bold text-lg text-green-400"
+                                    className="input-modern w-full px-3 py-2 text-right font-bold text-lg text-green-700"
+                                    dir="ltr"
                                 />
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-purple-200 mb-1">طريقة الدفع</label>
+                                <label className="block text-sm font-semibold text-slate-700 mb-1">طريقة الدفع</label>
                                 <select
                                     value={newPayment.paymentMethod}
                                     onChange={(e) => setNewPayment({ ...newPayment, paymentMethod: e.target.value })}
@@ -635,7 +661,7 @@ const SupplierDetails = () => {
                                 </select>
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-purple-200 mb-1">ملاحظات (اختياري)</label>
+                                <label className="block text-sm font-semibold text-slate-700 mb-1">ملاحظات (اختياري)</label>
                                 <textarea
                                     value={newPayment.notes}
                                     onChange={(e) => setNewPayment({ ...newPayment, notes: e.target.value })}
@@ -648,13 +674,13 @@ const SupplierDetails = () => {
                         <div className="flex justify-end space-x-3 rtl:space-x-reverse mt-6">
                             <button
                                 onClick={() => { soundManager.play('closeWindow'); setShowPaymentModal(false); }}
-                                className="px-4 py-2 text-purple-200 hover:text-slate-800 transition-colors"
+                                className="px-4 py-2 text-slate-600 hover:text-slate-900 font-semibold transition-colors cursor-pointer"
                             >
                                 إلغاء
                             </button>
                             <button
                                 onClick={handleAddPayment}
-                                className="bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-slate-800 px-4 py-2 rounded-lg font-bold"
+                                className="bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white px-4 py-2 rounded-lg font-bold cursor-pointer"
                             >
                                 حفظ الدفعة
                             </button>

@@ -43,6 +43,13 @@ const BackupManager = () => {
       ]);
       setBackups(backupsData);
       setStats(statsData);
+      if (statsData) {
+        setSettings({
+          autoBackupEnabled: statsData.autoBackupEnabled !== false,
+          backupFrequency: statsData.backupFrequency || 7 * 24 * 60 * 60 * 1000,
+          maxBackups: statsData.maxBackups || 10
+        });
+      }
     } catch (error) {
       console.error('خطأ في تحميل البيانات:', error);
       notifyError('خطأ في تحميل البيانات', 'حدث خطأ أثناء تحميل النسخ الاحتياطية');
@@ -74,7 +81,8 @@ const BackupManager = () => {
 
       setIsLoading(true);
       await backupManager.restoreBackup(backupId);
-      notifySuccess('تم استعادة النسخة الاحتياطية', 'تم استعادة البيانات بنجاح');
+      await loadData();
+      notifySuccess('تم استعادة النسخة الاحتياطية', 'تم استعادة جميع البيانات والمنتجات والأصناف بنجاح');
     } catch (error) {
       console.error('خطأ في استعادة النسخة احتياطية:', error);
       notifyError('خطأ في استعادة النسخة الاحتياطية', 'حدث خطأ أثناء استعادة النسخة الاحتياطية');
@@ -97,15 +105,17 @@ const BackupManager = () => {
   // استيراد نسخة احتياطية
   const importBackup = async (event) => {
     try {
-      const file = event.target.files[0];
+      const file = event.target.files?.[0];
       if (!file) return;
 
       await backupManager.importBackup(file);
       await loadData();
-      notifySuccess('تم استيراد النسخة الاحتياطية', 'تم استيراد البيانات بنجاح');
+      notifySuccess('تم استيراد النسخة للقائمة', 'تمت إضافة النسخة الاحتياطية للقائمة — اضغط على زر "استعادة" لتطبيقها');
     } catch (error) {
       console.error('خطأ في استيراد النسخة احتياطية:', error);
       notifyError('خطأ في استيراد النسخة الاحتياطية', 'حدث خطأ أثناء استيراد النسخة الاحتياطية');
+    } finally {
+      event.target.value = '';
     }
   };
 
@@ -154,7 +164,7 @@ const BackupManager = () => {
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center space-x-3">
             <div className="p-3 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-lg">
-              <Database className="h-6 w-6 text-slate-800" />
+              <Database className="h-6 w-6 text-white" />
             </div>
             <div>
               <h2 className="text-xl font-bold text-slate-800">إدارة النسخ الاحتياطية</h2>
@@ -206,9 +216,11 @@ const BackupManager = () => {
               <div className="flex items-center space-x-3">
                 <RefreshCw className="h-5 w-5 text-purple-400" />
                 <div>
-                  <p className="text-sm text-slate-600">النسخ التلقائية</p>
+                  <p className="text-sm text-slate-600">النسخ التلقائي</p>
                   <p className="text-sm font-medium text-slate-800">
-                    {stats.autoBackupEnabled ? 'مفعلة' : 'معطلة'}
+                    {stats.autoBackupEnabled
+                      ? (settings.backupFrequency === 24 * 60 * 60 * 1000 ? 'مفعل (يومياً)' : settings.backupFrequency === 30 * 24 * 60 * 60 * 1000 ? 'مفعل (شهرياً)' : 'مفعل (أسبوعياً)')
+                      : 'معطل'}
                   </p>
                 </div>
               </div>
@@ -223,7 +235,7 @@ const BackupManager = () => {
           <h3 className="text-lg font-bold text-slate-800 mb-4">إعدادات النسخ الاحتياطية</h3>
           <div className="space-y-4">
             <div className="flex items-center justify-between">
-              <label className="text-slate-800">النسخ التلقائية</label>
+              <label className="text-slate-800 font-medium">النسخ التلقائي الأسبوعي</label>
               <button
                 onClick={() => setSettings({...settings, autoBackupEnabled: !settings.autoBackupEnabled})}
                 className={`w-12 h-6 rounded-full transition-colors ${
@@ -236,37 +248,42 @@ const BackupManager = () => {
               </button>
             </div>
             <div>
-              <label className="block text-slate-800 mb-2">تكرار النسخ (دقيقة)</label>
-              <input
-                type="number"
+              <label className="block text-slate-800 mb-2 font-medium">تكرار النسخ الاحتياطي التلقائي</label>
+              <select
                 value={settings.backupFrequency}
                 onChange={(e) => setSettings({...settings, backupFrequency: parseInt(e.target.value)})}
-                className="w-full px-3 py-2 bg-white bg-opacity-10 border border-white border-opacity-20 rounded-lg text-slate-800"
-                min="5"
-                max="1440"
-              />
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              >
+                <option value={7 * 24 * 60 * 60 * 1000}>أسبوعياً (كل 7 أيام - موصى به)</option>
+                <option value={24 * 60 * 60 * 1000}>يومياً (كل 24 ساعة)</option>
+                <option value={30 * 24 * 60 * 60 * 1000}>شهرياً (كل 30 يوماً)</option>
+              </select>
+              <p className="text-xs text-slate-500 mt-1">يتم حفظ نسخة احتياطية تلقائياً في قاعدة البيانات وعلى قرص الجهاز بمجلد المستندات (Documents) دون إيقاف شغلك.</p>
             </div>
             <div>
-              <label className="block text-slate-800 mb-2">أقصى عدد نسخ</label>
+              <label className="block text-slate-800 mb-2 font-medium">أقصى عدد نسخ محفوظة</label>
               <input
                 type="number"
                 value={settings.maxBackups}
-                onChange={(e) => setSettings({...settings, maxBackups: parseInt(e.target.value)})}
-                className="w-full px-3 py-2 bg-white bg-opacity-10 border border-white border-opacity-20 rounded-lg text-slate-800"
+                onChange={(e) => {
+                  const val = parseInt(e.target.value, 10);
+                  setSettings({...settings, maxBackups: Number.isFinite(val) && val > 0 ? Math.min(50, val) : 1});
+                }}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 min="1"
                 max="50"
               />
             </div>
-            <div className="flex space-x-3">
+            <div className="flex gap-3">
               <button
                 onClick={updateSettings}
-                className="px-4 py-2 bg-blue-500 text-slate-800 rounded-lg hover:bg-blue-600 transition-colors"
+                className="px-4 py-2 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition-colors cursor-pointer"
               >
                 حفظ الإعدادات
               </button>
               <button
                 onClick={() => setShowSettings(false)}
-                className="px-4 py-2 bg-gray-500 text-slate-800 rounded-lg hover:bg-gray-600 transition-colors"
+                className="px-4 py-2 bg-slate-600 text-white font-semibold rounded-lg hover:bg-slate-700 transition-colors cursor-pointer"
               >
                 إلغاء
               </button>
@@ -285,7 +302,7 @@ const BackupManager = () => {
               createManualBackup();
             }}
             disabled={isLoading}
-            className="flex items-center space-x-2 px-6 py-3 bg-green-500 text-slate-800 rounded-lg hover:bg-green-600 disabled:opacity-50 transition-colors min-h-[50px] cursor-pointer"
+            className="flex items-center gap-2 px-6 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors min-h-[50px] cursor-pointer"
             style={{ 
               pointerEvents: 'auto',
               zIndex: 10,
@@ -296,7 +313,7 @@ const BackupManager = () => {
             <span className="font-semibold">إنشاء نسخة احتياطية</span>
           </button>
           <label 
-            className="flex items-center space-x-2 px-6 py-3 bg-blue-500 text-slate-800 rounded-lg hover:bg-blue-600 transition-colors cursor-pointer min-h-[50px]"
+            className="flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors cursor-pointer min-h-[50px]"
             style={{ 
               pointerEvents: 'auto',
               zIndex: 10,
@@ -319,7 +336,7 @@ const BackupManager = () => {
               loadData();
             }}
             disabled={isLoading}
-            className="flex items-center space-x-2 px-6 py-3 bg-purple-500 text-slate-800 rounded-lg hover:bg-purple-600 disabled:opacity-50 transition-colors min-h-[50px] cursor-pointer"
+            className="flex items-center gap-2 px-6 py-3 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 transition-colors min-h-[50px] cursor-pointer"
             style={{ 
               pointerEvents: 'auto',
               zIndex: 10,
@@ -357,7 +374,7 @@ const BackupManager = () => {
                       </div>
                       <div>
                         <h4 className="font-semibold text-slate-800">
-                          {backup.type === 'auto' ? 'نسخة تلقائية' : 
+                          {(backup.type === 'auto' || backup.type === 'weekly') ? 'نسخة تلقائية' : 
                            backup.type === 'manual' ? 'نسخة يدوية' : 
                            backup.type === 'imported' ? 'نسخة مستوردة' : 'نسخة احتياطية'}
                         </h4>
@@ -365,7 +382,7 @@ const BackupManager = () => {
                       </div>
                     </div>
                     <div className="flex items-center space-x-4 text-sm text-slate-500">
-                      <span>الحجم: {formatSize(backup.encryptedData ? backup.encryptedData.length : 0)}</span>
+                      <span>الحجم: {formatSize(backup.encryptedData ? backup.encryptedData.length : (backup.data ? JSON.stringify(backup.data).length : 0))}</span>
                       <span>مشفرة: {backup.encrypted ? 'نعم' : 'لا'}</span>
                     </div>
                   </div>

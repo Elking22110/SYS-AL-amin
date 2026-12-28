@@ -1,6 +1,9 @@
 // نظام قاعدة البيانات المحلية باستخدام IndexedDB
 import { getCurrentDate } from './dateUtils.js';
 import { traceProductObject, getTracedProductId } from './productTrace.js';
+import storageOptimizer from './storageOptimizer.js';
+import { invalidateCategoryCache } from './categoryService.js';
+import { publish, EVENTS } from './observerManager.js';
 
 const SYNCABLE_STORES = ['products', 'categories', 'customers', 'suppliers', 'expenses', 'sales', 'shifts', 'returns', 'users'];
 
@@ -587,49 +590,192 @@ class DatabaseManager {
     });
   }
 
-  // إنشاء نسخة احتياطية
+  // تجميع جميع المنتجات بشكل شامل ومطابق بين IndexedDB و LocalStorage لضمان عدم سقوط أي منتج
+  async getComprehensiveProducts() {
+    let idbProducts = [];
+    try {
+      idbProducts = await this.getAll('products');
+    } catch (e) {
+      console.warn('تعذر جلب المنتجات من IndexedDB:', e);
+    }
+
+    let lsProducts = [];
+    try {
+      const rawLs = localStorage.getItem('products');
+      lsProducts = rawLs ? JSON.parse(rawLs) : [];
+    } catch (e) {
+      console.warn('تعذر جلب المنتجات من localStorage:', e);
+    }
+
+    const mergedMap = new Map();
+    if (Array.isArray(idbProducts)) {
+      idbProducts.forEach(p => {
+        if (p && (p.id !== undefined && p.id !== null)) mergedMap.set(String(p.id), p);
+      });
+    }
+    if (Array.isArray(lsProducts)) {
+      lsProducts.forEach(p => {
+        if (p && (p.id !== undefined && p.id !== null)) {
+          const sid = String(p.id);
+          const existing = mergedMap.get(sid);
+          if (!existing) {
+            mergedMap.set(sid, p);
+          } else {
+            const pTime = p.updated_at ? new Date(p.updated_at).getTime() : 0;
+            const eTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
+            if (pTime > eTime) {
+              mergedMap.set(sid, { ...existing, ...p });
+            }
+          }
+        }
+      });
+    }
+
+    return Array.from(mergedMap.values());
+  }
+
+  // تجميع جميع التصنيفات والأصناف الفرعية بشكل شامل ومطابق
+  async getComprehensiveCategories() {
+    let idbCategories = [];
+    try {
+      idbCategories = await this.getAll('categories');
+    } catch (e) {
+      console.warn('تعذر جلب التصنيفات من IndexedDB:', e);
+    }
+
+    let lsCategories = [];
+    try {
+      const raw = localStorage.getItem('productCategories') || localStorage.getItem('categories');
+      lsCategories = raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      console.warn('تعذر جلب التصنيفات من localStorage:', e);
+    }
+
+    const mergedMap = new Map();
+    if (Array.isArray(idbCategories)) {
+      idbCategories.forEach(c => {
+        if (c && (c.id !== undefined && c.id !== null)) mergedMap.set(String(c.id), c);
+      });
+    }
+    if (Array.isArray(lsCategories)) {
+      lsCategories.forEach(c => {
+        if (c && (c.id !== undefined && c.id !== null)) {
+          const sid = String(c.id);
+          if (!mergedMap.has(sid)) {
+            mergedMap.set(sid, c);
+          }
+        }
+      });
+    }
+
+    return Array.from(mergedMap.values());
+  }
+
+  // تجميع كائن localStorage الاحتياطي الشامل
+  getLocalStorageBackupData(comprehensiveProducts = [], comprehensiveCategories = []) {
+    return {
+      products: comprehensiveProducts,
+      productCategories: comprehensiveCategories,
+      categories: comprehensiveCategories,
+      productImages: JSON.parse(localStorage.getItem('productImages') || '{}'),
+      customers: JSON.parse(localStorage.getItem('customers') || '[]'),
+      suppliers: JSON.parse(localStorage.getItem('suppliers') || '[]'),
+      supplier_supplies: JSON.parse(localStorage.getItem('supplier_supplies') || '[]'),
+      supplier_payments: JSON.parse(localStorage.getItem('supplier_payments') || '[]'),
+      expenses: JSON.parse(localStorage.getItem('expenses') || '[]'),
+      sales: JSON.parse(localStorage.getItem('sales') || '[]'),
+      shifts: JSON.parse(localStorage.getItem('shifts') || '[]'),
+      activeShift: JSON.parse(localStorage.getItem('activeShift') || 'null'),
+      returns: JSON.parse(localStorage.getItem('returns') || '[]'),
+      users: JSON.parse(localStorage.getItem('users') || '[]'),
+      storeInfo: JSON.parse(localStorage.getItem('storeInfo') || '{}'),
+      posSettings: JSON.parse(localStorage.getItem('pos-settings') || '{}'),
+      systemSettings: JSON.parse(localStorage.getItem('system-settings') || '{}'),
+      manufacturing_waste: JSON.parse(localStorage.getItem('manufacturing_waste') || '[]'),
+      notifications: JSON.parse(localStorage.getItem('notifications') || '[]'),
+      price_update_logs: JSON.parse(localStorage.getItem('price_update_logs') || '[]')
+    };
+  }
+
+  // إنشاء نسخة احتياطية شاملة لجميع المنتجات والأصناف وكافة الجداول
   async createBackup(type = 'full') {
     try {
+      if (!this.db) {
+        await this.init();
+      }
+      await this.ensureStoresExist();
+
+      const [completeProducts, completeCategories] = await Promise.all([
+        this.getComprehensiveProducts(),
+        this.getComprehensiveCategories()
+      ]);
+
       const backupData = {
         id: `backup_${Date.now()}`,
         type,
         date: getCurrentDate(),
+        metadata: {
+          totalProducts: completeProducts.length,
+          totalCategories: completeCategories.length,
+          version: '2.0',
+          system: 'SIS AL AMEEN POS'
+        },
         data: {}
       };
 
       // نسخ جميع الجداول من IndexedDB
-      const stores = ['products', 'categories', 'customers', 'sales', 'shifts', 'returns', 'users', 'settings'];
+      const defaultStores = ['products', 'categories', 'customers', 'suppliers', 'expenses', 'sales', 'shifts', 'returns', 'users', 'settings'];
+      const dbStores = this.db ? Array.from(this.db.objectStoreNames).filter(s => s !== 'backups' && s !== 'sync_outbox') : [];
+      const stores = Array.from(new Set([...defaultStores, ...dbStores]));
 
       for (const store of stores) {
-        try {
-          backupData.data[store] = await this.getAll(store);
-        } catch (error) {
-          console.warn(`خطأ في نسخ جدول ${store}:`, error);
-          backupData.data[store] = [];
+        if (store === 'products') {
+          backupData.data.products = completeProducts;
+        } else if (store === 'categories') {
+          backupData.data.categories = completeCategories;
+        } else {
+          try {
+            const idbItems = await this.getAll(store);
+            let lsItems = [];
+            try {
+              const rawLs = localStorage.getItem(store);
+              if (rawLs) lsItems = JSON.parse(rawLs);
+            } catch (_) {}
+
+            if (Array.isArray(lsItems) && lsItems.length > 0) {
+              const mergedMap = new Map();
+              (idbItems || []).forEach(item => {
+                if (item) {
+                  const key = String(item.id ?? item.invoiceId ?? item.shiftId ?? item.key ?? JSON.stringify(item));
+                  mergedMap.set(key, item);
+                }
+              });
+              lsItems.forEach(item => {
+                if (item) {
+                  const key = String(item.id ?? item.invoiceId ?? item.shiftId ?? item.key ?? JSON.stringify(item));
+                  if (!mergedMap.has(key)) {
+                    mergedMap.set(key, item);
+                  }
+                }
+              });
+              backupData.data[store] = Array.from(mergedMap.values());
+            } else {
+              backupData.data[store] = idbItems || [];
+            }
+          } catch (error) {
+            console.warn(`خطأ في نسخ جدول ${store}:`, error);
+            backupData.data[store] = [];
+          }
         }
       }
 
-      // نسخ بيانات localStorage
-      backupData.data.localStorage = {
-        storeInfo: JSON.parse(localStorage.getItem('storeInfo') || '{}'),
-        posSettings: JSON.parse(localStorage.getItem('pos-settings') || '{}'),
-        productCategories: JSON.parse(localStorage.getItem('productCategories') || '[]'),
-        products: JSON.parse(localStorage.getItem('products') || '[]'),
-        sales: JSON.parse(localStorage.getItem('sales') || '[]'),
-        customers: JSON.parse(localStorage.getItem('customers') || '[]'),
-        suppliers: JSON.parse(localStorage.getItem('suppliers') || '[]'),
-        supplier_supplies: JSON.parse(localStorage.getItem('supplier_supplies') || '[]'),
-        supplier_payments: JSON.parse(localStorage.getItem('supplier_payments') || '[]'),
-        shifts: JSON.parse(localStorage.getItem('shifts') || '[]'),
-        users: JSON.parse(localStorage.getItem('users') || '[]'),
-        notifications: JSON.parse(localStorage.getItem('notifications') || '[]'),
-        systemSettings: JSON.parse(localStorage.getItem('system-settings') || '{}')
-      };
+      // نسخ بيانات localStorage الشاملة مع صور المنتجات وكافة الإعدادات
+      backupData.data.localStorage = this.getLocalStorageBackupData(completeProducts, completeCategories);
 
-      // حفظ النسخة الاحتياطية
+      // حفظ النسخة الاحتياطية في جدول backups
       await this.add('backups', backupData);
 
-      console.log('تم إنشاء نسخة احتياطية شاملة:', backupData.id);
+      console.log(`✅ تم إنشاء نسخة احتياطية شاملة بنجاح (${backupData.id}) - عدد المنتجات: ${completeProducts.length}، الأصناف: ${completeCategories.length}`);
       return backupData;
     } catch (error) {
       console.error('خطأ في إنشاء النسخة الاحتياطية:', error);
@@ -645,50 +791,11 @@ class DatabaseManager {
         throw new Error('النسخة الاحتياطية غير موجودة');
       }
 
-      // استعادة بيانات IndexedDB
-      for (const [storeName, data] of Object.entries(backup.data)) {
-        // تخطي localStorage
-        if (storeName === 'localStorage') {
-          continue;
-        }
+      const payload = (backup.data && typeof backup.data === 'object' && !Array.isArray(backup.data))
+        ? backup.data
+        : backup;
 
-        if (data && data.length > 0) {
-          const transaction = this.db.transaction([storeName], 'readwrite');
-          const store = transaction.objectStore(storeName);
-
-          // مسح البيانات الموجودة
-          await new Promise((resolve, reject) => {
-            const clearRequest = store.clear();
-            clearRequest.onsuccess = () => resolve();
-            clearRequest.onerror = () => reject(clearRequest.error);
-          });
-
-          // إضافة البيانات الجديدة
-          for (const item of data) {
-            await new Promise((resolve, reject) => {
-              const addRequest = store.add(item);
-              addRequest.onsuccess = () => resolve();
-              addRequest.onerror = () => reject(addRequest.error);
-            });
-          }
-        }
-      }
-
-      // استعادة بيانات localStorage
-      if (backup.data.localStorage) {
-        console.log('استعادة بيانات localStorage...');
-        for (const [key, value] of Object.entries(backup.data.localStorage)) {
-          try {
-            localStorage.setItem(key, JSON.stringify(value));
-            console.log(`تم استعادة ${key} إلى localStorage`);
-          } catch (error) {
-            console.warn(`خطأ في استعادة ${key} إلى localStorage:`, error);
-          }
-        }
-      }
-
-      console.log('تم استعادة النسخة الاحتياطية بنجاح:', backupId);
-      return true;
+      return await this.importData(payload);
     } catch (error) {
       console.error('خطأ في استعادة النسخة الاحتياطية:', error);
       throw error;
@@ -705,22 +812,64 @@ class DatabaseManager {
     return await this.delete('backups', backupId);
   }
 
-  // تصدير البيانات
+  // تصدير البيانات الشاملة
   async exportData() {
+    if (!this.db) {
+      await this.init();
+    }
+    await this.ensureStoresExist();
+
+    const [completeProducts, completeCategories] = await Promise.all([
+      this.getComprehensiveProducts(),
+      this.getComprehensiveCategories()
+    ]);
+
     const exportData = {
       metadata: {
         exportDate: getCurrentDate(),
-        version: '1.0',
-        system: 'POS System'
-      }
+        version: '2.0',
+        system: 'SIS AL AMEEN POS',
+        totalProducts: completeProducts.length,
+        totalCategories: completeCategories.length
+      },
+      products: completeProducts,
+      categories: completeCategories
     };
 
-    // تصدير بيانات IndexedDB
-    const stores = ['products', 'categories', 'customers', 'sales', 'shifts', 'returns', 'users', 'settings'];
+    // تصدير جميع جداول IndexedDB
+    const defaultStores = ['customers', 'suppliers', 'expenses', 'sales', 'shifts', 'returns', 'users', 'settings'];
+    const dbStores = this.db ? Array.from(this.db.objectStoreNames).filter(s => s !== 'backups' && s !== 'sync_outbox' && s !== 'products' && s !== 'categories') : [];
+    const stores = Array.from(new Set([...defaultStores, ...dbStores]));
 
     for (const store of stores) {
       try {
-        exportData[store] = await this.getAll(store);
+        const idbItems = await this.getAll(store);
+        let lsItems = [];
+        try {
+          const rawLs = localStorage.getItem(store);
+          if (rawLs) lsItems = JSON.parse(rawLs);
+        } catch (_) {}
+
+        if (Array.isArray(lsItems) && lsItems.length > 0) {
+          const mergedMap = new Map();
+          (idbItems || []).forEach(item => {
+            if (item) {
+              const key = String(item.id ?? item.invoiceId ?? item.shiftId ?? item.key ?? JSON.stringify(item));
+              mergedMap.set(key, item);
+            }
+          });
+          lsItems.forEach(item => {
+            if (item) {
+              const key = String(item.id ?? item.invoiceId ?? item.shiftId ?? item.key ?? JSON.stringify(item));
+              if (!mergedMap.has(key)) {
+                mergedMap.set(key, item);
+              }
+            }
+          });
+          exportData[store] = Array.from(mergedMap.values());
+        } else {
+          exportData[store] = idbItems || [];
+        }
       } catch (error) {
         console.warn(`خطأ في تصدير جدول ${store}:`, error);
         exportData[store] = [];
@@ -728,21 +877,7 @@ class DatabaseManager {
     }
 
     // تصدير بيانات localStorage
-    exportData.localStorage = {
-      storeInfo: JSON.parse(localStorage.getItem('storeInfo') || '{}'),
-      posSettings: JSON.parse(localStorage.getItem('pos-settings') || '{}'),
-      productCategories: JSON.parse(localStorage.getItem('productCategories') || '[]'),
-      products: JSON.parse(localStorage.getItem('products') || '[]'),
-      sales: JSON.parse(localStorage.getItem('sales') || '[]'),
-      customers: JSON.parse(localStorage.getItem('customers') || '[]'),
-      suppliers: JSON.parse(localStorage.getItem('suppliers') || '[]'),
-      supplier_supplies: JSON.parse(localStorage.getItem('supplier_supplies') || '[]'),
-      supplier_payments: JSON.parse(localStorage.getItem('supplier_payments') || '[]'),
-      shifts: JSON.parse(localStorage.getItem('shifts') || '[]'),
-      users: JSON.parse(localStorage.getItem('users') || '[]'),
-      notifications: JSON.parse(localStorage.getItem('notifications') || '[]'),
-      systemSettings: JSON.parse(localStorage.getItem('system-settings') || '{}')
-    };
+    exportData.localStorage = this.getLocalStorageBackupData(completeProducts, completeCategories);
 
     return exportData;
   }
@@ -797,12 +932,17 @@ class DatabaseManager {
         }
       }
 
-      // استيراد إعدادات localStorage
+      // استيراد إعدادات localStorage مع تصحيح أسماء المفاتيح المُصدَّرة (posSettings -> pos-settings)
       if (data.localStorage) {
+        const keyAliasMap = {
+          posSettings: 'pos-settings',
+          systemSettings: 'system-settings'
+        };
         for (const [key, value] of Object.entries(data.localStorage)) {
           try {
-            localStorage.setItem(key, JSON.stringify(value));
-            console.log(`تم استيراد إعداد ${key} إلى localStorage`);
+            const targetKey = keyAliasMap[key] || key;
+            localStorage.setItem(targetKey, typeof value === 'string' ? value : JSON.stringify(value));
+            console.log(`تم استيراد إعداد ${targetKey} إلى localStorage`);
           } catch (error) {
             console.warn(`خطأ في استيراد إعداد ${key}:`, error);
           }
@@ -817,9 +957,17 @@ class DatabaseManager {
     }
   }
 
-  // استيراد البيانات
-  async importData(data) {
+  // استيراد البيانات الشاملة مع استعادة دقيقة لكل المنتجات والأصناف والجداول
+  async importData(rawData) {
+    if (typeof window !== 'undefined') {
+      window.__bypass_sync_proxy__ = true;
+    }
+
     try {
+      if (!rawData || typeof rawData !== 'object') {
+        throw new Error('بيانات الاستيراد غير صالحة');
+      }
+
       // التأكد من تهيئة قاعدة البيانات
       if (!this.db) {
         await this.init();
@@ -828,10 +976,68 @@ class DatabaseManager {
       // التأكد من وجود جميع الجداول المطلوبة
       await this.ensureStoresExist();
 
-      // استيراد بيانات IndexedDB
+      // فك التغليف إذا كانت البيانات داخل كائن data
+      const data = (rawData.data && typeof rawData.data === 'object' && !Array.isArray(rawData.data))
+        ? { ...rawData.data }
+        : { ...rawData };
+
+      // 1. استخراج المنتجات والتصنيفات الشاملة من أي مكان وردت فيه في النسخة الاحتياطية
+      let sourceProducts = [];
+      if (Array.isArray(data.products) && data.products.length > 0) {
+        sourceProducts = data.products;
+      } else if (data.localStorage && Array.isArray(data.localStorage.products) && data.localStorage.products.length > 0) {
+        sourceProducts = data.localStorage.products;
+      }
+
+      let sourceCategories = [];
+      if (Array.isArray(data.categories) && data.categories.length > 0) {
+        sourceCategories = data.categories;
+      } else if (data.localStorage && Array.isArray(data.localStorage.productCategories) && data.localStorage.productCategories.length > 0) {
+        sourceCategories = data.localStorage.productCategories;
+      } else if (data.localStorage && Array.isArray(data.localStorage.categories) && data.localStorage.categories.length > 0) {
+        sourceCategories = data.localStorage.categories;
+      }
+
+      // ضمان توفر المنتجات والتصنيفات في بيانات الجداول
+      if (sourceProducts.length > 0) {
+        data.products = sourceProducts;
+      }
+      if (sourceCategories.length > 0) {
+        data.categories = sourceCategories;
+      }
+
+      // 2. استخراج وتوحيد كافة الجداول التشغيلية (المبيعات، الورديات، العملاء، المرتجعات، الموردين، المصروفات، المستخدمين، الإعدادات)
+      const allKnownStores = ['sales', 'customers', 'shifts', 'returns', 'suppliers', 'expenses', 'users', 'settings', 'supplier_supplies', 'supplier_payments', 'manufacturing_waste', 'price_update_logs'];
+      for (const sName of allKnownStores) {
+        let rootItems = Array.isArray(data[sName]) ? data[sName] : [];
+        let lsItems = (data.localStorage && Array.isArray(data.localStorage[sName])) ? data.localStorage[sName] : [];
+        if (rootItems.length === 0 && lsItems.length > 0) {
+          data[sName] = lsItems;
+        } else if (rootItems.length > 0 && lsItems.length > 0) {
+          const merged = new Map();
+          rootItems.forEach(it => {
+            if (it) {
+              const k = String(it.id ?? it.invoiceId ?? it.shiftId ?? it.key ?? JSON.stringify(it));
+              merged.set(k, it);
+            }
+          });
+          lsItems.forEach(it => {
+            if (it) {
+              const k = String(it.id ?? it.invoiceId ?? it.shiftId ?? it.key ?? JSON.stringify(it));
+              if (!merged.has(k)) merged.set(k, it);
+            }
+          });
+          data[sName] = Array.from(merged.values());
+        }
+      }
+
+      // 3. استيراد بيانات IndexedDB
+      const PROTECTED_STORES = new Set(['sales', 'customers', 'shifts', 'returns', 'users']);
+      const now = new Date().toISOString();
+
       for (const [storeName, items] of Object.entries(data)) {
-        // تخطي metadata و localStorage
-        if (storeName === 'metadata' || storeName === 'localStorage') {
+        // تخطي metadata و localStorage و جداول النظام
+        if (storeName === 'metadata' || storeName === 'localStorage' || storeName === 'backups' || storeName === 'sync_outbox') {
           continue;
         }
 
@@ -841,24 +1047,26 @@ class DatabaseManager {
           continue;
         }
 
-        // الجداول التشغيلية لا يجوز مسحها أبداً — نستخدم put (upsert) فقط لحماية الفواتير والعملاء والورديات
-        const PROTECTED_STORES = new Set(['sales', 'customers', 'shifts', 'returns', 'users']);
-
-        if (items && items.length > 0) {
+        if (Array.isArray(items) && items.length > 0) {
           const transaction = this.db.transaction([storeName], 'readwrite');
           const store = transaction.objectStore(storeName);
 
           if (PROTECTED_STORES.has(storeName)) {
-            // جداول محمية: نستخدم put فقط (upsert) بدون مسح البيانات الموجودة
+            // جداول العمليات المحمية: نستخدم put (upsert) مع حماية التزامن السحابي
             for (const item of items) {
-              await new Promise((resolve, reject) => {
-                const request = store.put(item);
+              const stampedItem = {
+                ...item,
+                sync_status: 'pending',
+                updated_at: item.updated_at || now
+              };
+              await new Promise((resolve) => {
+                const request = store.put(stampedItem);
                 request.onsuccess = () => resolve();
                 request.onerror = () => resolve(); // تجاهل الخطأ للمتابعة
               });
             }
           } else {
-            // جداول الكتالوج (منتجات، أصناف): مسح وإعادة بناء مسموح به
+            // جداول الكتالوج (المنتجات، الأصناف، الموردين، المصروفات، الإعدادات): مسح وإعادة بناء كاملة
             await new Promise((resolve, reject) => {
               const clearRequest = store.clear();
               clearRequest.onsuccess = () => resolve();
@@ -866,8 +1074,11 @@ class DatabaseManager {
             });
 
             for (const item of items) {
+              const stampedItem = (storeName === 'products' || storeName === 'categories')
+                ? { ...item, updated_at: now, sync_status: 'pending' }
+                : item;
               await new Promise((resolve, reject) => {
-                const request = store.put(item);
+                const request = store.put(stampedItem);
                 request.onsuccess = () => resolve();
                 request.onerror = () => reject(request.error);
               });
@@ -876,24 +1087,99 @@ class DatabaseManager {
         }
       }
 
-      // استيراد بيانات localStorage
-      if (data.localStorage) {
+      // 3. استيراد بيانات localStorage
+      if (data.localStorage && typeof data.localStorage === 'object') {
         console.log('استيراد بيانات localStorage...');
+        const PROTECTED_LOCAL_KEYS = new Set(['sis_al_ameen_license_activation', 'auth_token']);
+        const keyAliasMap = {
+          posSettings: 'pos-settings',
+          systemSettings: 'system-settings'
+        };
+
         for (const [key, value] of Object.entries(data.localStorage)) {
+          const targetKey = keyAliasMap[key] || key;
+          // الحفاظ على ترخيص الجهاز وتفعيله الحالي إن وجد
+          if (PROTECTED_LOCAL_KEYS.has(targetKey) && localStorage.getItem(targetKey)) {
+            console.log(`تم تخطي استبدال ${targetKey} للحفاظ على ترخيص الجهاز`);
+            continue;
+          }
+
           try {
-            localStorage.setItem(key, JSON.stringify(value));
-            console.log(`تم استيراد ${key} إلى localStorage`);
+            localStorage.setItem(targetKey, typeof value === 'string' ? value : JSON.stringify(value));
+            console.log(`تم استيراد ${targetKey} إلى localStorage`);
           } catch (error) {
-            console.warn(`خطأ في استيراد ${key} إلى localStorage:`, error);
+            console.warn(`خطأ في استيراد ${targetKey} إلى localStorage:`, error);
           }
         }
       }
 
-      console.log('تم استيراد جميع البيانات بنجاح');
+      // تأكيد كتابة المنتجات والتصنيفات في localStorage
+      if (sourceProducts.length > 0) {
+        try {
+          localStorage.setItem('products', JSON.stringify(sourceProducts));
+        } catch (e) {
+          console.warn('خطأ في كتابة products إلى localStorage:', e);
+        }
+      }
+      if (sourceCategories.length > 0) {
+        try {
+          localStorage.setItem('productCategories', JSON.stringify(sourceCategories));
+          localStorage.setItem('categories', JSON.stringify(sourceCategories));
+        } catch (e) {
+          console.warn('خطأ في كتابة categories إلى localStorage:', e);
+        }
+      }
+
+      // تأكيد كتابة كافة الجداول التشغيلية (العملاء، المبيعات، الورديات، المرتجعات، المصروفات، الموردين) في localStorage
+      const operationalStoresToMirror = ['customers', 'sales', 'shifts', 'returns', 'suppliers', 'expenses', 'users'];
+      for (const opStore of operationalStoresToMirror) {
+        if (Array.isArray(data[opStore]) && data[opStore].length > 0) {
+          try {
+            localStorage.setItem(opStore, JSON.stringify(data[opStore]));
+          } catch (e) {
+            console.warn(`خطأ في كتابة ${opStore} إلى localStorage:`, e);
+          }
+        }
+      }
+
+      // 4. مسح الكاشات وإشعار كل الشاشات للتحديث الفوري بدون الحاجة لإعادة تشغيل
+      try {
+        storageOptimizer.clearCache();
+      } catch (_) {}
+      try {
+        invalidateCategoryCache();
+      } catch (_) {}
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('productsUpdated'));
+        window.dispatchEvent(new CustomEvent('categoriesUpdated'));
+        window.dispatchEvent(new CustomEvent('customersUpdated'));
+        window.dispatchEvent(new CustomEvent('salesUpdated'));
+        window.dispatchEvent(new CustomEvent('shiftsUpdated'));
+        window.dispatchEvent(new CustomEvent('dataUpdated', { detail: { table: 'all' } }));
+        window.dispatchEvent(new CustomEvent('realtimeDataUpdate', { detail: { type: 'products' } }));
+        window.dispatchEvent(new CustomEvent('realtimeDataUpdate', { detail: { type: 'categories' } }));
+        window.dispatchEvent(new CustomEvent('realtimeDataUpdate', { detail: { type: 'customers' } }));
+        window.dispatchEvent(new CustomEvent('realtimeDataUpdate', { detail: { type: 'sales' } }));
+        window.dispatchEvent(new CustomEvent('databaseSyncTrigger', { detail: { storeName: 'products' } }));
+        window.dispatchEvent(new CustomEvent('databaseSyncTrigger', { detail: { storeName: 'categories' } }));
+        window.dispatchEvent(new CustomEvent('databaseSyncTrigger', { detail: { storeName: 'customers' } }));
+        window.dispatchEvent(new CustomEvent('databaseSyncTrigger', { detail: { storeName: 'sales' } }));
+      }
+
+      try {
+        publish(EVENTS.DATA_IMPORTED, ['products', 'categories', 'customers', 'sales', 'shifts', 'returns', 'users', 'settings', 'suppliers', 'expenses']);
+      } catch (_) {}
+
+      console.log(`✅ تم استيراد جميع البيانات بنجاح: ${sourceProducts.length} منتج، ${sourceCategories.length} صنف`);
       return true;
     } catch (error) {
       console.error('خطأ في استيراد البيانات:', error);
       throw error;
+    } finally {
+      if (typeof window !== 'undefined') {
+        window.__bypass_sync_proxy__ = false;
+      }
     }
   }
 

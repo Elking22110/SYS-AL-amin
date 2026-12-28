@@ -365,16 +365,24 @@ class SoundManager {
     }
   }
 
-  // تحميل إعدادات الأصوات من Settings
+  // تحميل إعدادات الأصوات من Settings (المصدر الفعلي هو pos-settings مع دعم التوافق القديم)
   getSettings() {
     try {
-      const savedSettings = JSON.parse(localStorage.getItem('settings') || '{}');
+      const legacySettings = JSON.parse(localStorage.getItem('settings') || '{}');
+      const posSettings = JSON.parse(localStorage.getItem('pos-settings') || '{}');
+      const savedSettings = { ...legacySettings, ...posSettings };
+      const fallbackEnabled = localStorage.getItem('soundEnabled');
+      const fallbackVolume = localStorage.getItem('soundVolume');
       return {
-        soundsEnabled: savedSettings.soundsEnabled !== undefined ? savedSettings.soundsEnabled : true,
-        soundVolume: savedSettings.soundVolume !== undefined ? savedSettings.soundVolume : 0.7,
-        clickSounds: savedSettings.clickSounds !== undefined ? savedSettings.clickSounds : true,
-        notificationSounds: savedSettings.notificationSounds !== undefined ? savedSettings.notificationSounds : true,
-        systemSounds: savedSettings.systemSounds !== undefined ? savedSettings.systemSounds : true
+        soundsEnabled: savedSettings.soundsEnabled !== undefined
+          ? Boolean(savedSettings.soundsEnabled)
+          : (fallbackEnabled !== null ? fallbackEnabled === 'true' : true),
+        soundVolume: savedSettings.soundVolume !== undefined && Number.isFinite(Number(savedSettings.soundVolume))
+          ? Number(savedSettings.soundVolume)
+          : (fallbackVolume !== null && Number.isFinite(Number(fallbackVolume)) ? Number(fallbackVolume) : 0.7),
+        clickSounds: savedSettings.clickSounds !== undefined ? Boolean(savedSettings.clickSounds) : true,
+        notificationSounds: savedSettings.notificationSounds !== undefined ? Boolean(savedSettings.notificationSounds) : true,
+        systemSounds: savedSettings.systemSounds !== undefined ? Boolean(savedSettings.systemSounds) : true
       };
     } catch (error) {
       console.warn('خطأ في تحميل إعدادات الأصوات:', error);

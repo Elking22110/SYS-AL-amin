@@ -4,6 +4,10 @@ class ErrorHandler {
     this.errorLog = [];
     this.maxLogSize = 100;
     this.notificationCallback = null;
+    try {
+      const saved = JSON.parse(localStorage.getItem('error_log') || '[]');
+      if (Array.isArray(saved)) this.errorLog = saved.slice(-this.maxLogSize);
+    } catch (_) {}
   }
 
   // تسجيل معالج الإشعارات
@@ -13,10 +17,12 @@ class ErrorHandler {
 
   // معالجة الأخطاء العامة
   handleError(error, context = '', severity = 'medium') {
+    const safeError = error && typeof error === 'object' ? error : { message: String(error || 'خطأ غير معروف'), stack: '' };
+    const errMsg = String(safeError.message || 'خطأ غير معروف');
     const errorEntry = {
       timestamp: new Date().toISOString(),
-      message: error.message || 'خطأ غير معروف',
-      stack: error.stack,
+      message: errMsg,
+      stack: safeError.stack || '',
       context,
       severity,
       userAgent: navigator.userAgent,
@@ -38,26 +44,28 @@ class ErrorHandler {
 
     // إظهار إشعار للمستخدم
     if (this.notificationCallback) {
-      this.showUserNotification(error, severity);
+      this.showUserNotification(safeError, severity, context);
     }
 
     // طباعة في console للـ development
-    if (process.env.NODE_ENV === 'development') {
+    if (import.meta.env?.DEV) {
       console.error(`[${severity.toUpperCase()}] ${context}:`, error);
     }
   }
 
   // إظهار إشعار للمستخدم
-  showUserNotification(error, severity) {
+  showUserNotification(error, severity, context = '') {
     let message = 'حدث خطأ غير متوقع';
     let type = 'error';
+    const errMsg = String(error?.message || error || '');
+    const ctx = String(context || '');
 
-    // تخصيص الرسالة حسب نوع الخطأ
-    if (error.message.includes('Network')) {
+    // تخصيص الرسالة حسب السياق ونوع الخطأ
+    if (ctx === 'Network' || errMsg.includes('Network') || errMsg.includes('Failed to fetch')) {
       message = 'مشكلة في الاتصال بالإنترنت';
-    } else if (error.message.includes('Storage')) {
+    } else if (ctx === 'Storage' || errMsg.includes('Storage') || errMsg.includes('QuotaExceeded')) {
       message = 'مشكلة في حفظ البيانات';
-    } else if (error.message.includes('Permission')) {
+    } else if (ctx === 'Permission' || errMsg.includes('Permission')) {
       message = 'ليس لديك صلاحية لهذا الإجراء';
     }
 
@@ -151,15 +159,17 @@ const errorHandler = new ErrorHandler();
 
 // معالجة الأخطاء غير المعالجة
 window.addEventListener('error', (event) => {
-  errorHandler.handleError(event.error, 'Unhandled', 'high');
+  const msg = String(event?.message || event?.error?.message || '');
+  // تجاهل إشعارات المتصفح غير المؤثرة (مثل ResizeObserver أو أخطاء تحميل الصور الفارغة)
+  if (!event?.error && (!msg || msg.includes('ResizeObserver'))) return;
+  if (msg.includes('ResizeObserver loop')) return;
+  errorHandler.handleError(event.error || new Error(msg), 'Unhandled', 'high');
 });
 
 window.addEventListener('unhandledrejection', (event) => {
-  errorHandler.handleError(
-    new Error(event.reason), 
-    'Unhandled Promise Rejection', 
-    'high'
-  );
+  const reason = event?.reason;
+  const err = reason instanceof Error ? reason : new Error(String(reason || 'Unhandled Promise Rejection'));
+  errorHandler.handleError(err, 'Unhandled Promise Rejection', 'high');
 });
 
 export default errorHandler;

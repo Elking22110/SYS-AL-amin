@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 
 // https://vitejs.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [
     react()
@@ -152,7 +152,9 @@ export default defineConfig({
     target: 'esnext',
     minifyIdentifiers: true,
     minifySyntax: true,
-    minifyWhitespace: true
+    minifyWhitespace: true,
+    // ⚡ حذف console.log/info/debug من نسخة الإنتاج فقط (التحذيرات والأخطاء تفضل موجودة)
+    pure: mode === 'production' ? ['console.log', 'console.info', 'console.debug'] : []
   },
 
-})
+}))

@@ -2,6 +2,7 @@
 import { formatDateTime, getCurrentDate } from './dateUtils.js';
 import safeMath from './safeMath.js';
 import { invoiceEngine } from './invoice/index.js';
+import { generatePrintSnapshot } from './invoice/printSnapshot.js';
 import { formatMoney, formatQuantity, formatPercentage } from './formatters.js';
 
 class ThermalPrinterManager {
@@ -280,7 +281,12 @@ class ThermalPrinterManager {
       await this.sendCommand('------------------------------------------\n');
       for (let i = 0; i < receiptData.items.length; i++) {
         const item = receiptData.items[i];
-        const name = item.name || 'منتج غير محدد';
+        let name = item.name || 'منتج غير محدد';
+        if (item.isAddedItem) {
+          name = `${name} [إضافة جديدة]`;
+        } else if (item.isQuantityIncreased && item.originalQuantity) {
+          name = `${name} [زيادة من ${item.originalQuantity} إلى ${item.quantity}]`;
+        }
         const quantity = Number(item.quantity || 0);
         const price = Number(item.price || 0);
         const discPct = Number(item.itemDiscount ?? item.discount ?? item.discountPercentage ?? 0);
@@ -316,28 +322,58 @@ class ThermalPrinterManager {
       const totalDiscounts = safeMath.add(totalItemDiscounts, globalDiscount);
 
       await this.sendCommand('ملخص الفاتورة:\n');
-      await this.sendCommand(`  إجمالي قبل الخصم: ${grossSubtotal.toFixed(2)}\n`);
 
-      if (totalDiscounts > 0) {
-        await this.sendCommand(`  إجمالي الخصومات: -${totalDiscounts.toFixed(2)}\n`);
-      }
+      await this.sendCommand(`  إجمالي الفاتورة: ${Number(receiptData.total || 0).toFixed(2)}\n`);
 
       // الضريبة
       if (receiptData.tax > 0) {
-        await this.sendCommand(`  الضريبة: ${receiptData.tax.toFixed(2)}\n`);
+        await this.sendCommand(`  الضريبة: ${Number(receiptData.tax).toFixed(2)}\n`);
+      }
+
+      // العربون
+      if (receiptData.downPayment > 0) {
+        await this.sendCommand(`  المدفوع (عربون): ${Number(receiptData.downPayment).toFixed(2)}\n`);
+        await this.sendCommand(`  المبلغ المتبقي: ${Number(receiptData.remaining || 0).toFixed(2)}\n`);
       }
 
       await this.sendCommand('\n'); // سطر فارغ
       await this.printLine('=', 48);
       await this.sendCommand('\n'); // سطر فارغ
 
-      // الإجمالي
-      await this.sendCommand(`  الإجمالي: ${receiptData.total.toFixed(2)}\n`);
+      // الحساب السابق وإجمالي الحساب للعميل
+      const prevDebt = Number(receiptData.previousDebt || receiptData.customerPreviousDebt || 0);
+      const isDeferred = receiptData.paymentMethod === 'آجل' 
+        || receiptData.paymentMethod === 'deferred' 
+        || Number(receiptData.remaining || 0) > 0;
+      const remainingUnpaid = receiptData.downPayment > 0
+        ? Number(receiptData.remaining || 0)
+        : (isDeferred ? Number(receiptData.total || 0) : 0);
+      const newTotal = Number(receiptData.newTotalDebt || receiptData.customerNewTotalDebt || safeMath.add(prevDebt, remainingUnpaid));
 
-      // العربون
-      if (receiptData.downPayment > 0) {
-        await this.sendCommand(`  العربون: ${receiptData.downPayment.toFixed(2)}\n`);
-        await this.sendCommand(`  المبلغ المتبقي: ${receiptData.remaining.toFixed(2)}\n`);
+      const showPreviousDebt = receiptData.showPreviousDebt !== undefined
+        ? Boolean(receiptData.showPreviousDebt)
+        : (this.printerSettings.showPreviousDebtOnInvoice !== undefined
+          ? Boolean(this.printerSettings.showPreviousDebtOnInvoice)
+          : (() => {
+              try {
+                const s = JSON.parse(localStorage.getItem('pos-settings') || '{}');
+                if (s.showPreviousDebtOnInvoice !== undefined) return Boolean(s.showPreviousDebtOnInvoice);
+                const st = JSON.parse(localStorage.getItem('storeInfo') || '{}');
+                if (st.showPreviousDebtOnInvoice !== undefined) return Boolean(st.showPreviousDebtOnInvoice);
+              } catch (_) {}
+              return true;
+            })());
+
+      if (showPreviousDebt && (prevDebt > 0 || isDeferred)) {
+        if (prevDebt > 0) {
+          await this.sendCommand(`  الحساب السابق للعميل: ${prevDebt.toFixed(2)}\n`);
+        }
+        if (isDeferred && remainingUnpaid > 0) {
+          await this.sendCommand(`  المتبقي من الفاتورة: ${remainingUnpaid.toFixed(2)}\n`);
+        }
+        await this.sendCommand(`  إجمالي الحساب المستحق: ${newTotal.toFixed(2)}\n`);
+      } else if (!showPreviousDebt && isDeferred && remainingUnpaid > 0) {
+        await this.sendCommand(`  المتبقي من الفاتورة: ${remainingUnpaid.toFixed(2)}\n`);
       }
 
       await this.sendCommand('\n'); // سطر فارغ
@@ -485,12 +521,15 @@ class ThermalPrinterManager {
 
   // طباعة بدون إذن (محاولة)
   // طباعة فاتورة من كائن الفاتورة المباشرة
-  async printInvoice(invoice) {
+  async printInvoice(invoice, options = {}) {
     try {
       const storeInfo = (() => {
         try { return JSON.parse(localStorage.getItem('storeInfo') || '{}'); } catch (_) { return {}; }
       })();
       const snapshot = generatePrintSnapshot(invoice, storeInfo);
+      if (options.showPreviousDebt !== undefined) {
+        snapshot.showPreviousDebt = options.showPreviousDebt;
+      }
       return await this.printReceipt(snapshot);
     } catch (error) {
       console.error('خطأ في طباعة الفاتورة:', error);

@@ -13,6 +13,7 @@ import StoreSettings from '../components/StoreSettings';
 import ShiftManager from '../components/ShiftManager';
 import BackupManager from '../components/BackupManager';
 import { applyTheme, applyPrimaryColor, adjustColor } from '../utils/themeUtils';
+import { DEFAULT_PRINT_FONT_SETTINGS, PRINT_PAPER_SIZES, getInvoicePrintFontSizes } from '../utils/printSettings.js';
 
 const Settings = () => {
   const [activeTab, setActiveTab] = useState('store');
@@ -22,8 +23,8 @@ const Settings = () => {
     const reloadAllSettings = () => {
       try {
         const savedSettings = {
-          ...JSON.parse(localStorage.getItem('pos-settings') || '{}'),
-          ...JSON.parse(localStorage.getItem('system-settings') || '{}')
+          ...JSON.parse(localStorage.getItem('system-settings') || '{}'),
+          ...JSON.parse(localStorage.getItem('pos-settings') || '{}')
         };
         const savedStoreInfo = JSON.parse(localStorage.getItem('storeInfo') || '{}');
         setSettings(prev => ({
@@ -34,7 +35,7 @@ const Settings = () => {
           companyPhone: savedStoreInfo.storePhone || savedSettings.companyPhone || '01017856684 | 01200054511 | 01125291815',
           companyEmail: savedStoreInfo.storeEmail || savedSettings.companyEmail || '',
           taxEnabled: savedStoreInfo.taxEnabled !== undefined ? savedStoreInfo.taxEnabled : savedSettings.taxEnabled !== undefined ? savedSettings.taxEnabled : false,
-          taxRate: savedStoreInfo.taxRate || savedSettings.taxRate || 15,
+          taxRate: savedStoreInfo.taxRate ?? savedSettings.taxRate ?? 15,
           taxName: savedStoreInfo.taxName || savedSettings.taxName || 'ضريبة القيمة المضافة',
           inventoryEnabled: savedStoreInfo.inventoryEnabled !== undefined ? savedStoreInfo.inventoryEnabled : (savedSettings.inventoryEnabled !== undefined ? savedSettings.inventoryEnabled : true)
         }));
@@ -101,8 +102,8 @@ const Settings = () => {
   });
   const [settings, setSettings] = useState(() => {
     const savedSettings = {
-      ...JSON.parse(localStorage.getItem('pos-settings') || '{}'),
-      ...JSON.parse(localStorage.getItem('system-settings') || '{}')
+      ...JSON.parse(localStorage.getItem('system-settings') || '{}'),
+      ...JSON.parse(localStorage.getItem('pos-settings') || '{}')
     };
     const savedStoreInfo = JSON.parse(localStorage.getItem('storeInfo') || '{}');
 
@@ -116,7 +117,7 @@ const Settings = () => {
       language: savedSettings.language || 'ar',
       timezone: savedSettings.timezone || 'Africa/Cairo',
       taxEnabled: savedStoreInfo.taxEnabled !== undefined ? savedStoreInfo.taxEnabled : savedSettings.taxEnabled !== undefined ? savedSettings.taxEnabled : false,
-      taxRate: savedStoreInfo.taxRate || savedSettings.taxRate || 15,
+      taxRate: savedStoreInfo.taxRate ?? savedSettings.taxRate ?? 15,
       taxName: savedStoreInfo.taxName || savedSettings.taxName || 'ضريبة القيمة المضافة',
 
       // إعدادات المستخدمين
@@ -124,15 +125,17 @@ const Settings = () => {
       requireEmailVerification: savedSettings.requireEmailVerification !== undefined ? savedSettings.requireEmailVerification : true,
       defaultRole: savedSettings.defaultRole || 'cashier',
 
-      // إعدادات الطابعة
-      printerName: savedSettings.printerName || 'EPSON TM-T20III',
-      paperSize: savedSettings.paperSize || '80mm',
-      printLogo: savedSettings.printLogo !== undefined ? savedSettings.printLogo : true,
-      printFooter: savedSettings.printFooter !== undefined ? savedSettings.printFooter : true,
+      // إعدادات الطابعة والفواتير
+      paperSize: savedSettings.paperSize || savedStoreInfo.paperSize || DEFAULT_PRINT_FONT_SETTINGS.paperSize,
+      printProductFontSize: Number(savedSettings.printProductFontSize ?? savedStoreInfo.printProductFontSize ?? DEFAULT_PRINT_FONT_SETTINGS.printProductFontSize),
+      printInvoiceFontSize: Number(savedSettings.printInvoiceFontSize ?? savedStoreInfo.printInvoiceFontSize ?? DEFAULT_PRINT_FONT_SETTINGS.printInvoiceFontSize),
+      showPreviousDebtOnInvoice: savedSettings.showPreviousDebtOnInvoice !== undefined
+        ? savedSettings.showPreviousDebtOnInvoice
+        : (savedStoreInfo.showPreviousDebtOnInvoice !== undefined ? savedStoreInfo.showPreviousDebtOnInvoice : true),
 
       // إعدادات النسخ الاحتياطي
       autoBackup: savedSettings.autoBackup !== undefined ? savedSettings.autoBackup : true,
-      backupFrequency: savedSettings.backupFrequency || 'daily',
+      backupFrequency: savedSettings.backupFrequency || 'weekly',
       backupLocation: savedSettings.backupLocation || 'local',
 
       // إعدادات الإشعارات
@@ -163,15 +166,13 @@ const Settings = () => {
   });
 
   const tabs = [
-    { id: 'store', name: 'إعدادات المصنع', icon: Store },
-    { id: 'shifts', name: 'إدارة الورديات', icon: Clock },
+    { id: 'store', name: 'إعدادات المتجر', icon: Store },
+    { id: 'printer', name: 'الطباعة والفواتير', icon: Printer },
     { id: 'users', name: 'المستخدمين', icon: User },
     { id: 'backup', name: 'النسخ الاحتياطي', icon: Database },
     { id: 'data', name: 'إدارة البيانات', icon: Database },
-    { id: 'notifications', name: 'الإشعارات', icon: Bell },
     { id: 'appearance', name: 'المظهر', icon: Palette },
-    { id: 'sounds', name: 'الأصوات', icon: Bell },
-    { id: 'system', name: 'النظام', icon: Monitor }
+    { id: 'sounds', name: 'الأصوات', icon: Bell }
   ];
 
   const handleSettingChange = (key, value) => {
@@ -179,8 +180,14 @@ const Settings = () => {
     setSettings(prev => {
       const updatedSettings = { ...prev, [key]: value };
 
-      // حفظ فوري في localStorage بالقيمة الصحيحة
+      // حفظ فوري في localStorage بالقيمة الصحيحة ومزامنة system-settings حتى لا تستبدل القيم الأحدث
       localStorage.setItem('pos-settings', JSON.stringify(updatedSettings));
+      try {
+        const sysSettings = JSON.parse(localStorage.getItem('system-settings') || '{}');
+        if (sysSettings && typeof sysSettings === 'object' && Object.prototype.hasOwnProperty.call(sysSettings, key)) {
+          localStorage.setItem('system-settings', JSON.stringify({ ...sysSettings, [key]: value }));
+        }
+      } catch (_) {}
 
       // تزامن storeInfo عند الحاجة
       if (key === 'inventoryEnabled') {
@@ -189,7 +196,7 @@ const Settings = () => {
           localStorage.setItem('storeInfo', JSON.stringify({ ...storeInfo, inventoryEnabled: !!value }));
         } catch (_) { }
       }
-      if (['companyName', 'companyAddress', 'companyPhone', 'companyEmail', 'taxEnabled', 'taxRate', 'taxName'].includes(key)) {
+      if (['companyName', 'companyAddress', 'companyPhone', 'companyEmail', 'taxEnabled', 'taxRate', 'taxName', 'paperSize', 'printProductFontSize', 'printInvoiceFontSize', 'showPreviousDebtOnInvoice'].includes(key)) {
         try {
           const storeInfo = JSON.parse(localStorage.getItem('storeInfo') || '{}');
           const storeKey = {
@@ -241,53 +248,35 @@ const Settings = () => {
     }
   };
 
-  // إعادة تعيين المظهر للألوان الأساسية
+  // إعادة تعيين المظهر للألوان الأساسية (فاتح + بنفسجي) مع الحفظ الفعلي في pos-settings
   const resetAppearanceToDefault = () => {
     try {
-      // إعادة تعيين الإعدادات للألوان الأساسية
-      const defaultSettings = {
-        theme: 'dark',
+      const defaultAppearance = {
+        theme: 'light',
         primaryColor: '#8B5CF6',
         sidebarCollapsed: false
       };
 
-      // تطبيق الإعدادات الافتراضية
-      setSettings(prev => ({
-        ...prev,
-        ...defaultSettings
-      }));
-
-      // تطبيق التغييرات فورياً
-      applyTheme(defaultSettings.theme);
-      applyPrimaryColor(defaultSettings.primaryColor);
-      applySidebarCollapse(defaultSettings.sidebarCollapsed);
-
-      // حفظ الإعدادات في localStorage
-      const updatedSettings = { ...settings, ...defaultSettings };
-      localStorage.setItem('system-settings', JSON.stringify(updatedSettings));
-
-      // إضافة الإعدادات إلى document.documentElement
-      document.documentElement.setAttribute('data-theme', defaultSettings.theme);
-      document.documentElement.setAttribute('data-primaryColor', defaultSettings.primaryColor);
-      document.documentElement.setAttribute('data-sidebarCollapsed', defaultSettings.sidebarCollapsed);
-
-      // إزالة جميع الألوان المخصصة
-      const root = document.documentElement;
-      root.style.removeProperty('--primary-color');
-      root.style.removeProperty('--primary-500');
-
-      // إعادة تعيين العناصر للألوان الأساسية
-      const primaryElements = document.querySelectorAll('[style*="background-color"], [style*="color"], [style*="border-color"]');
-      primaryElements.forEach(element => {
-        element.style.removeProperty('background-color');
-        element.style.removeProperty('color');
-        element.style.removeProperty('border-color');
+      setSettings(prev => {
+        const updatedSettings = { ...prev, ...defaultAppearance };
+        localStorage.setItem('pos-settings', JSON.stringify(updatedSettings));
+        try {
+          const sysSettings = JSON.parse(localStorage.getItem('system-settings') || '{}');
+          localStorage.setItem('system-settings', JSON.stringify({ ...sysSettings, ...defaultAppearance }));
+        } catch (_) {}
+        return updatedSettings;
       });
+
+      applyTheme(defaultAppearance.theme);
+      applyPrimaryColor(defaultAppearance.primaryColor);
+      applySidebarCollapse(defaultAppearance.sidebarCollapsed);
+
+      document.documentElement.setAttribute('data-theme', defaultAppearance.theme);
+      document.documentElement.setAttribute('data-primaryColor', defaultAppearance.primaryColor);
+      document.documentElement.setAttribute('data-sidebarCollapsed', String(defaultAppearance.sidebarCollapsed));
 
       soundManager.play('success');
       alert('تم إعادة تعيين المظهر للألوان الأساسية بنجاح!');
-
-      console.log('تم إعادة تعيين المظهر للألوان الأساسية');
     } catch (error) {
       console.error('خطأ في إعادة تعيين المظهر:', error);
       soundManager.play('error');
@@ -349,8 +338,8 @@ const Settings = () => {
       status: 'active',
       createdAt: getCurrentDate(),
       lastLogin: null,
-      // تشفير كلمة المرور (بسيط)
-      password: btoa(newUser.password)
+      // تشفير كلمة المرور بـ SHA-256 (يدعم العربية وكل الرموز بدون تعطل btoa)
+      password: hashPassword(newUser.password)
     };
 
     const updatedUsers = [...users, user];
@@ -423,8 +412,8 @@ const Settings = () => {
     // إنشاء المستخدم المحدث
     const updatedUser = {
       ...editingUser,
-      // تحديث كلمة المرور إذا تم إدخال كلمة جديدة
-      password: editingUser.newPassword ? btoa(editingUser.newPassword) : editingUser.password,
+      // تحديث كلمة المرور بـ SHA-256 إذا تم إدخال كلمة جديدة
+      password: editingUser.newPassword ? hashPassword(editingUser.newPassword) : editingUser.password,
       // إزالة newPassword من البيانات المحفوظة
       newPassword: undefined
     };
@@ -464,6 +453,7 @@ const Settings = () => {
       const targetIdStr = String(userId);
       const updatedUsers = users.filter(user => String(user.id) !== targetIdStr);
       setUsers(updatedUsers);
+      syncManager.addDeletedTombstone('users', targetIdStr);
       await databaseManager.delete('users', targetIdStr);
       localStorage.setItem('users', JSON.stringify(updatedUsers));
       syncManager.syncStore('users').catch(err => console.warn('مزامنة حذف مستخدم خلفياً:', err));
@@ -552,31 +542,36 @@ const Settings = () => {
     }
   };
 
-  // مسح جميع المستخدمين وإعادة تعيين الافتراضيين
-  const clearAndResetUsers = () => {
-    if (window.confirm('هل أنت متأكد من مسح جميع المستخدمين وإعادة تعيين النظام؟\n\nسيتم حذف جميع المستخدمين الحاليين وإعادة إنشاء المستخدمين الافتراضيين!')) {
-      // مسح localStorage
-      localStorage.removeItem('users');
+  // مسح جميع المستخدمين غير الافتراضيين وإعادة تعيين النظام بأمان بدون سباق IndexedDB
+  const clearAndResetUsers = async () => {
+    if (window.confirm('هل أنت متأكد من مسح جميع المستخدمين وإعادة تعيين النظام؟\n\nسيتم حذف جميع المستخدمين الحاليين وإعادة إنشاء المستخدم الافتراضي (admin)!')) {
+      const defaultAdmin = {
+        id: 1,
+        name: 'admin',
+        email: 'admin@admin.com',
+        phone: '01000000000',
+        role: 'admin',
+        status: 'active',
+        password: hashPassword('admin'),
+        createdAt: getCurrentDate(),
+        lastLogin: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
 
-      // إعادة تعيين المستخدمين
-      const defaultUsers = [
-        {
-          id: 1,
-          name: 'admin',
-          email: 'admin@admin.com',
-          phone: '01000000000',
-          role: 'admin',
-          status: 'active',
-          password: hashPassword('admin'),
-          createdAt: getCurrentDate(),
-          lastLogin: new Date().toISOString()
+      // حذف المستخدمين الآخرين صراحةً مع شواهد الحذف بدون حذف admin (id: 1)
+      for (const u of users) {
+        if (u && String(u.id) !== '1') {
+          syncManager.addDeletedTombstone('users', String(u.id));
+          await databaseManager.delete('users', String(u.id)).catch(() => {});
         }
-      ];
+      }
+      await databaseManager.update('users', defaultAdmin).catch(() => {});
 
+      const defaultUsers = [defaultAdmin];
       setUsers(defaultUsers);
       localStorage.setItem('users', JSON.stringify(defaultUsers));
       soundManager.play('save');
-      alert('تم مسح وإعادة تعيين جميع المستخدمين بنجاح!\n\nيمكنك الآن تسجيل الدخول بالمستخدمين الجدد.');
+      alert('تم مسح وإعادة تعيين جميع المستخدمين بنجاح!\n\nيمكنك الآن تسجيل الدخول بحساب المدير الافتراضي.');
     }
   };
 
@@ -594,6 +589,14 @@ const Settings = () => {
     try {
       // حفظ الإعدادات العامة
       localStorage.setItem('pos-settings', JSON.stringify(settings));
+      try {
+        const storeInfo = JSON.parse(localStorage.getItem('storeInfo') || '{}');
+        storeInfo.showPreviousDebtOnInvoice = settings.showPreviousDebtOnInvoice !== false;
+        storeInfo.paperSize = settings.paperSize || DEFAULT_PRINT_FONT_SETTINGS.paperSize;
+        storeInfo.printProductFontSize = settings.printProductFontSize ?? DEFAULT_PRINT_FONT_SETTINGS.printProductFontSize;
+        storeInfo.printInvoiceFontSize = settings.printInvoiceFontSize ?? DEFAULT_PRINT_FONT_SETTINGS.printInvoiceFontSize;
+        localStorage.setItem('storeInfo', JSON.stringify(storeInfo));
+      } catch (_) {}
       try { publish(EVENTS.SETTINGS_CHANGED, { type: 'save_all', settings }); } catch (_) { }
 
       // إرسال إشارة لحفظ إعدادات المتجر داخل مكون StoreSettings (الهاتف، العنوان، ...)
@@ -610,36 +613,62 @@ const Settings = () => {
   const resetSettings = () => {
     if (window.confirm('هل أنت متأكد من إعادة تعيين جميع الإعدادات؟')) {
       const defaultSettings = {
-        companyName: 'Elking',
-        companyAddress: 'باسوس - القناطر الخيرية - الطريق الدائري',
-        companyPhone: '01029022006',
-        companyEmail: 'info@msgroupplast.com',
+        companyName: 'الأمين للأدوات الصحية',
+        companyAddress: 'طريق القناطر - الحادثة بجوار ماركت سلسبيل',
+        companyPhone: '01017856684 | 01200054511 | 01125291815',
+        companyEmail: '',
         currency: 'EGP',
         language: 'ar',
         timezone: 'Africa/Cairo',
+        taxEnabled: false,
+        taxRate: 15,
+        taxName: 'ضريبة القيمة المضافة',
         allowRegistration: true,
         requireEmailVerification: true,
         defaultRole: 'cashier',
-        printerName: 'EPSON TM-T20III',
-        paperSize: '80mm',
-        printLogo: true,
-        printFooter: true,
+        paperSize: DEFAULT_PRINT_FONT_SETTINGS.paperSize,
+        printProductFontSize: DEFAULT_PRINT_FONT_SETTINGS.printProductFontSize,
+        printInvoiceFontSize: DEFAULT_PRINT_FONT_SETTINGS.printInvoiceFontSize,
+        showPreviousDebtOnInvoice: true,
         autoBackup: true,
-        backupFrequency: 'daily',
+        backupFrequency: 'weekly',
         backupLocation: 'local',
-        emailNotifications: true,
-        smsNotifications: false,
-        lowStockAlerts: true,
-        salesReports: true,
         theme: 'light',
         primaryColor: '#8B5CF6',
         sidebarCollapsed: false,
-        maintenanceMode: false,
-        debugMode: false,
-        analyticsEnabled: true
+        soundsEnabled: true,
+        soundVolume: 0.7,
+        clickSounds: true,
+        notificationSounds: true,
+        systemSounds: true,
+        inventoryEnabled: false
       };
       setSettings(defaultSettings);
-      alert('تم إعادة تعيين الإعدادات!');
+      localStorage.setItem('pos-settings', JSON.stringify(defaultSettings));
+      try {
+        const existingStore = JSON.parse(localStorage.getItem('storeInfo') || '{}');
+        localStorage.setItem('storeInfo', JSON.stringify({
+          ...existingStore,
+          storeName: defaultSettings.companyName,
+          companyName: defaultSettings.companyName,
+          storeAddress: defaultSettings.companyAddress,
+          companyAddress: defaultSettings.companyAddress,
+          storePhone: defaultSettings.companyPhone,
+          companyPhone: defaultSettings.companyPhone,
+          storeEmail: defaultSettings.companyEmail,
+          companyEmail: defaultSettings.companyEmail,
+          paperSize: defaultSettings.paperSize,
+          printProductFontSize: defaultSettings.printProductFontSize,
+          printInvoiceFontSize: defaultSettings.printInvoiceFontSize,
+          showPreviousDebtOnInvoice: defaultSettings.showPreviousDebtOnInvoice
+        }));
+      } catch (_) {}
+      applyTheme(defaultSettings.theme);
+      applyPrimaryColor(defaultSettings.primaryColor);
+      applySidebarCollapse(defaultSettings.sidebarCollapsed);
+      soundManager.setEnabled(defaultSettings.soundsEnabled);
+      soundManager.setVolume(defaultSettings.soundVolume);
+      alert('تم إعادة تعيين وحفظ الإعدادات الافتراضية بنجاح!');
     }
   };
 
@@ -655,20 +684,40 @@ const Settings = () => {
   };
 
   const importSettings = (event) => {
-    const file = event.target.files[0];
+    const file = event.target.files?.[0];
     if (file) {
       const reader = new FileReader();
       reader.onload = (e) => {
         try {
-          const importedSettings = JSON.parse(e.target.result);
-          setSettings(importedSettings);
-          alert('تم استيراد الإعدادات بنجاح!');
+          const parsed = JSON.parse(e.target.result);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('صيغة غير صالحة');
+          }
+          const merged = { ...settings, ...parsed };
+          setSettings(merged);
+          localStorage.setItem('pos-settings', JSON.stringify(merged));
+          try {
+            const storeInfo = JSON.parse(localStorage.getItem('storeInfo') || '{}');
+            localStorage.setItem('storeInfo', JSON.stringify({
+              ...storeInfo,
+              paperSize: merged.paperSize || DEFAULT_PRINT_FONT_SETTINGS.paperSize,
+              printProductFontSize: merged.printProductFontSize ?? DEFAULT_PRINT_FONT_SETTINGS.printProductFontSize,
+              printInvoiceFontSize: merged.printInvoiceFontSize ?? DEFAULT_PRINT_FONT_SETTINGS.printInvoiceFontSize,
+              showPreviousDebtOnInvoice: merged.showPreviousDebtOnInvoice !== false
+            }));
+          } catch (_) {}
+          if (merged.theme) applyTheme(merged.theme);
+          if (merged.primaryColor) applyPrimaryColor(merged.primaryColor);
+          if (merged.soundsEnabled !== undefined) soundManager.setEnabled(merged.soundsEnabled);
+          if (merged.soundVolume !== undefined) soundManager.setVolume(merged.soundVolume);
+          alert('تم استيراد وحفظ الإعدادات بنجاح!');
         } catch (error) {
           alert('خطأ في ملف الإعدادات!');
         }
       };
       reader.readAsText(file);
     }
+    event.target.value = '';
   };
 
   const renderGeneralSettings = () => (
@@ -749,68 +798,218 @@ const Settings = () => {
   );
 
 
-  const renderPrinterSettings = () => (
+  const renderPrinterSettings = () => {
+    const previewFonts = getInvoicePrintFontSizes(settings);
+    const productPresets = [
+      { label: 'صغير', value: 10 },
+      { label: 'متوسط', value: 12 },
+      { label: 'كبير (موصى به)', value: 13 },
+      { label: 'كبير جداً', value: 15 },
+      { label: 'ضخم', value: 18 }
+    ];
+
+    return (
     <div className="space-y-6">
-      <div>
-        <label className="block text-sm font-medium text-[var(--text-secondary)] mb-2">اسم الطابعة</label>
-        <input
-          type="text"
-          value={settings.printerName}
-          onChange={(e) => handleSettingChange('printerName', e.target.value)}
-          className="input-modern w-full px-3 py-2 text-right"
-        />
+      {/* التحكم في حجم خط الطباعة والفواتير */}
+      <div className="p-5 rounded-2xl border border-indigo-200 bg-white shadow-sm space-y-5" style={{ direction: 'rtl' }}>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center">
+              <Printer className="h-5 w-5 text-indigo-600" />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-slate-800">حجم خط الطباعة في الفاتورة</h3>
+              <p className="text-xs text-slate-500">تحكم في حجم خط اسم المنتج وبياناته وباقي نصوص الفاتورة المطبوعة (ينطبق على كل الفواتير فوراً)</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.play('click');
+              handleSettingChange('printProductFontSize', DEFAULT_PRINT_FONT_SETTINGS.printProductFontSize);
+              handleSettingChange('printInvoiceFontSize', DEFAULT_PRINT_FONT_SETTINGS.printInvoiceFontSize);
+            }}
+            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+          >
+            استعادة الافتراضي ({DEFAULT_PRINT_FONT_SETTINGS.printProductFontSize} / {DEFAULT_PRINT_FONT_SETTINGS.printInvoiceFontSize})
+          </button>
+        </div>
+
+        {/* 1. حجم خط اسم المنتج وبياناته */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <label className="text-sm font-bold text-slate-800">حجم خط اسم المنتج وبياناته (الكمية، السعر، الإجمالي)</label>
+            <span className="px-3 py-1 rounded-full bg-indigo-600 text-white text-xs font-extrabold font-mono">
+              {previewFonts.productFont} px
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {productPresets.map((preset) => {
+              const active = Number(previewFonts.productFont) === preset.value;
+              return (
+                <button
+                  key={preset.value}
+                  type="button"
+                  onClick={() => {
+                    soundManager.play('click');
+                    handleSettingChange('printProductFontSize', preset.value);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50 hover:border-indigo-300'
+                  }`}
+                >
+                  {preset.label} ({preset.value})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => handleSettingChange('printProductFontSize', Math.max(9, Number(previewFonts.productFont) - 0.5))}
+              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-lg flex items-center justify-center cursor-pointer"
+              title="تصغير"
+            >
+              −
+            </button>
+            <input
+              type="range"
+              min="9"
+              max="22"
+              step="0.5"
+              value={previewFonts.productFont}
+              onChange={(e) => handleSettingChange('printProductFontSize', parseFloat(e.target.value))}
+              className="flex-1 accent-indigo-600 cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={() => handleSettingChange('printProductFontSize', Math.min(22, Number(previewFonts.productFont) + 0.5))}
+              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-lg flex items-center justify-center cursor-pointer"
+              title="تكبير"
+            >
+              +
+            </button>
+          </div>
+        </div>
+
+        {/* 2. حجم الخط العام لباقي الفاتورة */}
+        <div className="space-y-2.5 pt-3 border-t border-slate-100">
+          <div className="flex items-center justify-between">
+            <label className="text-sm font-bold text-slate-800">حجم الخط العام لباقي الفاتورة (العنوان، العميل، الإجماليات)</label>
+            <span className="px-3 py-1 rounded-full bg-slate-700 text-white text-xs font-extrabold font-mono">
+              {previewFonts.baseFont} px
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => handleSettingChange('printInvoiceFontSize', Math.max(8, Number(previewFonts.baseFont) - 0.5))}
+              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-lg flex items-center justify-center cursor-pointer"
+              title="تصغير"
+            >
+              −
+            </button>
+            <input
+              type="range"
+              min="8"
+              max="18"
+              step="0.5"
+              value={previewFonts.baseFont}
+              onChange={(e) => handleSettingChange('printInvoiceFontSize', parseFloat(e.target.value))}
+              className="flex-1 accent-slate-700 cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={() => handleSettingChange('printInvoiceFontSize', Math.min(18, Number(previewFonts.baseFont) + 0.5))}
+              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-lg flex items-center justify-center cursor-pointer"
+              title="تكبير"
+            >
+              +
+            </button>
+          </div>
+        </div>
+
+        {/* 3. معاينة فورية لشكل الفاتورة المطبوعة */}
+        <div className="pt-3 border-t border-slate-100">
+          <div className="text-xs font-bold text-slate-500 mb-2">👁️ معاينة فورية لشكل الطباعة:</div>
+          <div className="bg-white border-2 border-slate-300 rounded-xl p-4 text-black shadow-inner overflow-x-auto" style={{ direction: 'rtl', fontFamily: 'Almarai, Arial, sans-serif' }}>
+            <div style={{ fontSize: `${previewFonts.storeTitleFont}px`, fontWeight: 900, marginBottom: '2px' }}>
+              {settings.companyName || 'الأمين للأدوات الصحية'}
+            </div>
+            <div style={{ fontSize: `${previewFonts.baseFont}px`, fontWeight: 800, marginBottom: '8px', color: '#334155' }}>
+              العميل: <strong style={{ fontSize: `${previewFonts.customerNameFont}px`, color: '#000' }}>أحمد محمد</strong> — طريقة الدفع: <strong>نقداً</strong>
+            </div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '8px' }}>
+              <thead>
+                <tr>
+                  <th style={{ backgroundColor: '#000', color: '#fff', border: '1.5px solid #000', padding: '5px 6px', fontSize: `${previewFonts.tableHeaderFont}px`, fontWeight: 900, textAlign: 'center', width: '7%' }}>م</th>
+                  <th style={{ backgroundColor: '#000', color: '#fff', border: '1.5px solid #000', padding: '5px 6px', fontSize: `${previewFonts.tableHeaderFont}px`, fontWeight: 900, textAlign: 'right' }}>بيان المنتجات</th>
+                  <th style={{ backgroundColor: '#000', color: '#fff', border: '1.5px solid #000', padding: '5px 6px', fontSize: `${previewFonts.tableHeaderFont}px`, fontWeight: 900, textAlign: 'center', width: '12%' }}>الكمية</th>
+                  <th style={{ backgroundColor: '#000', color: '#fff', border: '1.5px solid #000', padding: '5px 6px', fontSize: `${previewFonts.tableHeaderFont}px`, fontWeight: 900, textAlign: 'center', width: '16%' }}>سعر الوحدة</th>
+                  <th style={{ backgroundColor: '#000', color: '#fff', border: '1.5px solid #000', padding: '5px 6px', fontSize: `${previewFonts.tableHeaderFont}px`, fontWeight: 900, textAlign: 'center', width: '18%' }}>الإجمالي</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style={{ border: '1px solid #000', padding: '5px 6px', fontSize: `${previewFonts.productFont}px`, fontWeight: 900, textAlign: 'center' }}>1</td>
+                  <td style={{ border: '1px solid #000', padding: '5px 6px', fontSize: `${previewFonts.productNameFont}px`, fontWeight: 900 }}>متر مواسير 1.5 بوصه 3مم سمارت</td>
+                  <td style={{ border: '1px solid #000', padding: '5px 6px', fontSize: `${previewFonts.productFont}px`, fontWeight: 900, textAlign: 'center' }}>2</td>
+                  <td style={{ border: '1px solid #000', padding: '5px 6px', fontSize: `${previewFonts.productFont}px`, fontWeight: 900, textAlign: 'center' }}>84.25</td>
+                  <td style={{ border: '1px solid #000', padding: '5px 6px', fontSize: `${previewFonts.productFont}px`, fontWeight: 900, textAlign: 'center' }}>168.5</td>
+                </tr>
+              </tbody>
+            </table>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', fontSize: `${previewFonts.totalRowFont}px`, fontWeight: 900 }}>
+              إجمالي الفاتورة: 168.5 ج.م
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div>
-          <label className="block text-sm font-medium text-[var(--text-secondary)] mb-2">حجم الورق</label>
+      {/* حجم ورق الطباعة وخيارات الفاتورة */}
+      <div className="p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-5" style={{ direction: 'rtl' }}>
+        <div className="space-y-2">
+          <label className="block text-sm font-bold text-slate-800">حجم ورق الطباعة</label>
+          <p className="text-xs text-slate-500">اختر مقاس الورق المستخدم في الطابعة (يُطبَّق تلقائياً عند طباعة أي فاتورة)</p>
           <select
-            value={settings.paperSize}
-            onChange={(e) => handleSettingChange('paperSize', e.target.value)}
-            className="input-modern w-full px-3 py-2 text-right"
+            value={previewFonts.paperSize}
+            onChange={(e) => {
+              soundManager.play('click');
+              handleSettingChange('paperSize', e.target.value);
+            }}
+            className="input-modern appearance-none w-full md:w-1/2 px-3 py-2.5 text-right font-bold text-slate-800 bg-white cursor-pointer"
           >
-            <option value="80mm">80 مم</option>
-            <option value="58mm">58 مم</option>
-            <option value="A4">A4</option>
+            {PRINT_PAPER_SIZES.map((p) => (
+              <option key={p.value} value={p.value} className="bg-white text-slate-800">
+                {p.label}
+              </option>
+            ))}
           </select>
         </div>
-      </div>
 
-      <div className="space-y-4">
-        <div className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg">
+        <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-xl">
           <div>
-            <h4 className="font-medium text-[var(--text-primary)]">طباعة الشعار</h4>
-            <p className="text-sm text-[var(--text-secondary)]">طباعة شعار الشركة على الإيصالات</p>
+            <h4 className="font-bold text-slate-800 text-sm">إظهار الحساب السابق للعميل</h4>
+            <p className="text-xs text-slate-500 mt-0.5">طباعة رصيد الحساب السابق والمديونية الإجمالية على الفاتورة المطبوعة</p>
           </div>
           <label className="relative inline-flex items-center cursor-pointer">
             <input
               type="checkbox"
-              checked={settings.printLogo}
-              onChange={(e) => handleSettingChange('printLogo', e.target.checked)}
+              checked={settings.showPreviousDebtOnInvoice !== false}
+              onChange={(e) => handleSettingChange('showPreviousDebtOnInvoice', e.target.checked)}
               className="sr-only peer"
             />
-            <div className="w-11 h-6 bg-white bg-opacity-20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
-          </label>
-        </div>
-
-        <div className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg">
-          <div>
-            <h4 className="font-medium text-[var(--text-primary)]">طباعة التذييل</h4>
-            <p className="text-sm text-[var(--text-secondary)]">طباعة معلومات إضافية في أسفل الإيصال</p>
-          </div>
-          <label className="relative inline-flex items-center cursor-pointer">
-            <input
-              type="checkbox"
-              checked={settings.printFooter}
-              onChange={(e) => handleSettingChange('printFooter', e.target.checked)}
-              className="sr-only peer"
-            />
-            <div className="w-11 h-6 bg-white bg-opacity-20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+            <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
           </label>
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   const renderUserSettings = () => {
     const activeUsers = users.filter(user => user.status === 'active').length;
@@ -1175,10 +1374,10 @@ const Settings = () => {
         </button>
       </div>
 
-      <div className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg">
+      <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-lg">
         <div>
           <h4 className="font-medium text-[var(--text-primary)]">طي القائمة الجانبية</h4>
-          <p className="text-sm text-[var(--text-secondary)]">إخفاء القائمة الجانبية افتراضياً</p>
+          <p className="text-sm text-[var(--text-secondary)]">تصغير القائمة الجانبية لتوسيع مساحة العمل</p>
         </div>
         <label className="relative inline-flex items-center cursor-pointer">
           <input
@@ -1187,7 +1386,7 @@ const Settings = () => {
             onChange={(e) => handleSettingChange('sidebarCollapsed', e.target.checked)}
             className="sr-only peer"
           />
-          <div className="w-11 h-6 bg-white bg-opacity-20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+          <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
         </label>
       </div>
     </div>
@@ -1195,7 +1394,7 @@ const Settings = () => {
 
   const renderSoundSettings = () => (
     <div className="space-y-6">
-      <div className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg">
+      <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-lg">
         <div>
           <h4 className="font-medium text-[var(--text-primary)]">تفعيل الأصوات</h4>
           <p className="text-sm text-[var(--text-secondary)]">تشغيل الأصوات في جميع العمليات</p>
@@ -1203,11 +1402,15 @@ const Settings = () => {
         <label className="relative inline-flex items-center cursor-pointer">
           <input
             type="checkbox"
-            checked={settings.soundsEnabled}
-            onChange={(e) => { soundManager.play('click'); handleSettingChange('soundsEnabled', e.target.checked); }}
+            checked={Boolean(settings.soundsEnabled)}
+            onChange={(e) => {
+              const nextVal = e.target.checked;
+              handleSettingChange('soundsEnabled', nextVal);
+              if (nextVal) setTimeout(() => soundManager.play('click'), 0);
+            }}
             className="sr-only peer"
           />
-          <div className="w-11 h-6 bg-white bg-opacity-20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+          <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
         </label>
       </div>
 
@@ -1215,20 +1418,24 @@ const Settings = () => {
         <>
           <div>
             <label className="block text-sm font-medium text-[var(--text-secondary)] mb-2">
-              مستوى الصوت: {Math.round(settings.soundVolume * 100)}%
+              مستوى الصوت: {Math.round((Number(settings.soundVolume) || 0) * 100)}%
             </label>
             <input
               type="range"
               min="0"
               max="1"
               step="0.1"
-              value={settings.soundVolume}
-              onChange={(e) => { soundManager.play('click'); handleSettingChange('soundVolume', parseFloat(e.target.value)); }}
-              className="w-full h-2 bg-white bg-opacity-20 rounded-lg appearance-none cursor-pointer slider"
+              value={Number(settings.soundVolume) || 0}
+              onChange={(e) => {
+                const vol = parseFloat(e.target.value);
+                handleSettingChange('soundVolume', vol);
+                setTimeout(() => soundManager.play('click'), 0);
+              }}
+              className="w-full h-2 bg-slate-200 rounded-lg cursor-pointer accent-purple-600"
             />
           </div>
 
-          <div className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg">
+          <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-lg">
             <div>
               <h4 className="font-medium text-[var(--text-primary)]">أصوات النقر</h4>
               <p className="text-sm text-[var(--text-secondary)]">أصوات النقر على الأزرار والحقول</p>
@@ -1236,15 +1443,19 @@ const Settings = () => {
             <label className="relative inline-flex items-center cursor-pointer">
               <input
                 type="checkbox"
-                checked={settings.clickSounds}
-                onChange={(e) => { soundManager.play('click'); handleSettingChange('clickSounds', e.target.checked); }}
+                checked={Boolean(settings.clickSounds)}
+                onChange={(e) => {
+                  const nextVal = e.target.checked;
+                  handleSettingChange('clickSounds', nextVal);
+                  if (nextVal) setTimeout(() => soundManager.play('click'), 0);
+                }}
                 className="sr-only peer"
               />
-              <div className="w-11 h-6 bg-white bg-opacity-20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+              <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
             </label>
           </div>
 
-          <div className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg">
+          <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-lg">
             <div>
               <h4 className="font-medium text-[var(--text-primary)]">أصوات الإشعارات</h4>
               <p className="text-sm text-[var(--text-secondary)]">أصوات النجاح والخطأ والإشعارات</p>
@@ -1252,48 +1463,52 @@ const Settings = () => {
             <label className="relative inline-flex items-center cursor-pointer">
               <input
                 type="checkbox"
-                checked={settings.notificationSounds}
-                onChange={(e) => { soundManager.play('click'); handleSettingChange('notificationSounds', e.target.checked); }}
+                checked={Boolean(settings.notificationSounds)}
+                onChange={(e) => {
+                  handleSettingChange('notificationSounds', e.target.checked);
+                }}
                 className="sr-only peer"
               />
-              <div className="w-11 h-6 bg-white bg-opacity-20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+              <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
             </label>
           </div>
 
-          <div className="flex items-center justify-between p-4 bg-white bg-opacity-10 rounded-lg">
+          <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-lg">
             <div>
               <h4 className="font-medium text-[var(--text-primary)]">أصوات النظام</h4>
-              <p className="text-sm text-[var(--text-secondary)]">أصوات بدء وإنهاء الورديات والعمليات</p>
+              <p className="text-sm text-[var(--text-secondary)]">أصوات العمليات والطباعة والحفظ</p>
             </div>
             <label className="relative inline-flex items-center cursor-pointer">
               <input
                 type="checkbox"
-                checked={settings.systemSounds}
-                onChange={(e) => { soundManager.play('click'); handleSettingChange('systemSounds', e.target.checked); }}
+                checked={Boolean(settings.systemSounds)}
+                onChange={(e) => {
+                  handleSettingChange('systemSounds', e.target.checked);
+                }}
                 className="sr-only peer"
               />
-              <div className="w-11 h-6 bg-white bg-opacity-20 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+              <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
             </label>
           </div>
 
-          <div className="p-4 bg-blue-500 bg-opacity-20 rounded-lg border border-blue-500 border-opacity-30">
-            <h4 className="font-medium text-blue-300 mb-2">🎵 اختبار الأصوات</h4>
-            <div className="flex space-x-2">
+          <div className="p-4 bg-blue-50 rounded-lg border border-blue-200">
+            <h4 className="font-bold text-blue-800 mb-2">🎵 اختبار الأصوات</h4>
+            <div className="flex gap-2">
               <button
                 onClick={() => soundManager.play('click')}
-                className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-[var(--text-primary)] rounded text-sm"
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-sm cursor-pointer"
               >
                 نقر
               </button>
               <button
                 onClick={() => soundManager.play('success')}
-                className="px-3 py-1 bg-green-600 hover:bg-green-700 text-[var(--text-primary)] rounded text-sm"
+                className="px-4 py-1.5 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg text-sm cursor-pointer"
               >
                 نجاح
               </button>
               <button
                 onClick={() => soundManager.play('error')}
-                className="px-3 py-1 bg-red-600 hover:bg-red-700 text-[var(--text-primary)] rounded text-sm"
+                className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg text-sm cursor-pointer"
               >
                 خطأ
               </button>
@@ -1387,7 +1602,7 @@ const Settings = () => {
   const renderTabContent = () => {
     switch (activeTab) {
       case 'store': return <StoreSettings />;
-      case 'shifts': return <ShiftManager />;
+      case 'printer': return renderPrinterSettings();
       case 'users': return renderUserSettings();
       case 'backup': return renderBackupSettings();
       case 'data': return <DataManager />;
@@ -1415,7 +1630,7 @@ const Settings = () => {
             <h1 className="text-sm md:text-base lg:text-lg xl:text-xl font-bold text-[var(--text-primary)] mb-2 md:mb-3">
               الإعدادات
             </h1>
-            <p className="text-[var(--text-secondary)] text-xs md:text-xs lg:text-sm xl:text-sm font-medium">إدارة إعدادات Elking للأدوات الصحية</p>
+            <p className="text-[var(--text-secondary)] text-xs md:text-xs lg:text-sm xl:text-sm font-medium">إدارة إعدادات {settings.companyName || 'الأمين للأدوات الصحية'}</p>
           </div>
           <div className="flex flex-col sm:flex-row space-y-3 sm:space-y-0 sm:space-x-3">
             <button
@@ -1542,7 +1757,7 @@ const Settings = () => {
       {/* Add User Modal - خارج الكارد الرئيسي تماماً */}
       {showAddUserModal && (
         <div
-          className="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[9999] backdrop-blur-sm"
+          className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[9999] backdrop-blur-sm"
           style={{
             position: 'fixed',
             top: 0,
@@ -1553,24 +1768,22 @@ const Settings = () => {
           }}
         >
           <div
-            className="glass-card p-6 w-full max-w-md mx-4 animate-fadeInUp"
+            className="bg-white p-6 w-full max-w-md mx-4 animate-fadeInUp"
             style={{
               position: 'relative',
               zIndex: 10000,
-              backgroundColor: 'rgba(17, 24, 39, 0.95)',
-              backdropFilter: 'blur(20px)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
+              border: '1px solid #e2e8f0',
               borderRadius: '16px',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
               maxHeight: '90vh',
               overflowY: 'auto'
             }}
           >
             <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-bold text-[var(--text-primary)]">إضافة مستخدم جديد</h3>
+              <h3 className="text-lg font-bold text-slate-800">إضافة مستخدم جديد</h3>
               <button
                 onClick={() => { soundManager.play('closeWindow'); setShowAddUserModal(false); }}
-                className="text-slate-500 hover:text-[var(--text-primary)] transition-colors"
+                className="text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
               >
                 <XCircle className="h-6 w-6" />
               </button>
@@ -1578,7 +1791,7 @@ const Settings = () => {
 
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">الاسم</label>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">الاسم</label>
                 <input
                   type="text"
                   value={newUser.name}
@@ -1663,16 +1876,16 @@ const Settings = () => {
               </div>
             </div>
 
-            <div className="flex justify-end space-x-3 mt-6">
+            <div className="flex justify-end gap-3 mt-6">
               <button
                 onClick={() => { soundManager.play('closeWindow'); setShowAddUserModal(false); }}
-                className="px-4 py-2 text-slate-500 hover:text-[var(--text-primary)] transition-colors"
+                className="px-4 py-2 text-slate-600 hover:text-slate-900 font-semibold transition-colors cursor-pointer"
               >
                 إلغاء
               </button>
               <button
-                onClick={() => { soundManager.play('save'); addUser(); }}
-                className="bg-green-600 bg-opacity-20 text-[var(--text-primary)] px-4 py-2 rounded-lg hover:bg-opacity-30 transition-colors border border-green-500 border-opacity-30"
+                onClick={() => { addUser(); }}
+                className="bg-green-600 hover:bg-green-700 text-white font-bold px-5 py-2 rounded-lg transition-colors cursor-pointer"
               >
                 إضافة
               </button>
@@ -1684,7 +1897,7 @@ const Settings = () => {
       {/* Edit User Modal - خارج الكارد الرئيسي تماماً */}
       {showEditUserModal && editingUser && (
         <div
-          className="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[9999] backdrop-blur-sm"
+          className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[9999] backdrop-blur-sm"
           style={{
             position: 'fixed',
             top: 0,
@@ -1695,24 +1908,22 @@ const Settings = () => {
           }}
         >
           <div
-            className="glass-card p-6 w-full max-w-md mx-4 animate-fadeInUp"
+            className="bg-white p-6 w-full max-w-md mx-4 animate-fadeInUp"
             style={{
               position: 'relative',
               zIndex: 10000,
-              backgroundColor: 'rgba(17, 24, 39, 0.95)',
-              backdropFilter: 'blur(20px)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
+              border: '1px solid #e2e8f0',
               borderRadius: '16px',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
               maxHeight: '90vh',
               overflowY: 'auto'
             }}
           >
             <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-bold text-[var(--text-primary)]">تعديل المستخدم</h3>
+              <h3 className="text-lg font-bold text-slate-800">تعديل المستخدم</h3>
               <button
                 onClick={() => { soundManager.play('closeWindow'); setShowEditUserModal(false); }}
-                className="text-slate-500 hover:text-[var(--text-primary)] transition-colors"
+                className="text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
               >
                 <XCircle className="h-6 w-6" />
               </button>
@@ -1720,7 +1931,7 @@ const Settings = () => {
 
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">الاسم</label>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">الاسم</label>
                 <input
                   type="text"
                   value={editingUser.name}
@@ -1802,16 +2013,16 @@ const Settings = () => {
               </div>
             </div>
 
-            <div className="flex justify-end space-x-3 mt-6">
+            <div className="flex justify-end gap-3 mt-6">
               <button
                 onClick={() => { soundManager.play('closeWindow'); setShowEditUserModal(false); }}
-                className="px-4 py-2 text-slate-500 hover:text-[var(--text-primary)] transition-colors"
+                className="px-4 py-2 text-slate-600 hover:text-slate-900 font-semibold transition-colors cursor-pointer"
               >
                 إلغاء
               </button>
               <button
-                onClick={() => { soundManager.play('save'); editUser(); }}
-                className="bg-blue-600 bg-opacity-20 text-[var(--text-primary)] px-4 py-2 rounded-lg hover:bg-opacity-30 transition-colors border border-blue-500 border-opacity-30"
+                onClick={() => { editUser(); }}
+                className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-5 py-2 rounded-lg transition-colors cursor-pointer"
               >
                 حفظ التغييرات
               </button>

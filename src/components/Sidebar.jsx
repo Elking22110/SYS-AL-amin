@@ -78,8 +78,7 @@ const Sidebar = () => {
     { path: "/customers", icon: Users, label: "العملاء", shortcut: "Ctrl+5", permission: "customer_access" },
     { path: "/suppliers", icon: Truck, label: "الموردين", shortcut: "Ctrl+6", permission: "customer_access" },
     { path: "/expenses", icon: DollarSign, label: "المصروفات", shortcut: "Ctrl+9", permission: "view_reports" },
-    { path: "/settings", icon: Settings, label: "الإعدادات", shortcut: "Ctrl+7", role: "admin" },
-    { path: "/shifts", icon: Clock, label: "الورديات", shortcut: "Ctrl+8", permission: "manage_shifts" }
+    { path: "/settings", icon: Settings, label: "الإعدادات", shortcut: "Ctrl+7", role: "admin" }
   ].filter(item => {
     if (hasRole('admin')) return true;
     if (item.permission && !hasPermission(item.permission)) return false;
@@ -107,12 +106,12 @@ const Sidebar = () => {
       {/* ============================================================
           DESKTOP SIDEBAR  (md and above)
       ============================================================ */}
-      <div className="hidden md:flex w-64 md:w-72 lg:w-80 xl:w-84 ipad-sidebar ipad-pro-sidebar text-slate-800 flex-col shadow-2xl relative overflow-y-auto no-scrollbar flex-shrink-0 h-screen nav-enhanced pb-4">
+      <div className="sidebar hidden md:flex w-64 md:w-72 lg:w-80 xl:w-80 ipad-sidebar ipad-pro-sidebar text-slate-800 flex-col shadow-2xl relative overflow-y-auto no-scrollbar flex-shrink-0 h-screen nav-enhanced pb-4">
 
         <div className="p-6 border-b border-purple-500 border-opacity-20 relative z-10">
           <div className="flex items-center space-x-4">
             <div className="w-12 h-12 bg-gradient-to-r from-purple-500 to-indigo-500 rounded-2xl flex items-center justify-center shadow-glow">
-              <Store className="h-6 w-6 text-slate-800" />
+              <Store className="h-6 w-6 text-white" />
             </div>
             <div>
               <h1 className="text-sm font-bold text-slate-900">Elking</h1>
@@ -156,7 +155,7 @@ const Sidebar = () => {
         <div className="p-4 border-t border-purple-500 border-opacity-20 relative z-10">
           <div className="flex items-center space-x-3 mb-4">
             <div className="w-10 h-10 bg-gradient-to-r from-purple-500 to-blue-500 rounded-full flex items-center justify-center">
-              <User className="h-5 w-5 text-slate-800" />
+              <User className="h-5 w-5 text-white" />
             </div>
             <div className="flex-1">
               <div className="text-sm font-semibold text-slate-800">{user ? user.username : 'غير مسجل'}</div>
@@ -237,15 +236,15 @@ const Sidebar = () => {
               })}
             </div>
             <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-              <div className="flex items-center gap-2">
+              <Link to="/profile" onClick={() => { soundManager.play('click'); setMobileMenuOpen(false); }} className="flex items-center gap-2">
                 <div className="w-9 h-9 bg-gradient-to-r from-purple-500 to-blue-500 rounded-full flex items-center justify-center">
                   <User className="h-4 w-4 text-white" />
                 </div>
                 <div>
                   <div className="text-sm font-bold text-slate-800">{user?.username || 'غير مسجل'}</div>
-                  <div className="text-[10px] text-slate-500">{user?.role === 'admin' ? 'مدير عام' : 'كاشير'}</div>
+                  <div className="text-[10px] text-slate-500">{user?.role === 'admin' ? 'مدير عام' : user?.role === 'manager' ? 'مدير' : 'كاشير'} — الملف الشخصي</div>
                 </div>
-              </div>
+              </Link>
               <button
                 onClick={() => { if (user) { soundManager.play('logout'); logout(); } }}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-50 text-red-600 text-sm font-semibold hover:bg-red-100 transition-colors active:scale-95"

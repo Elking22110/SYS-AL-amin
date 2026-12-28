@@ -1,8 +1,22 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { spawn } = require('child_process');
 
 const isDev = process.env.NODE_ENV === 'development';
+
+// ─── نسخ ملف إلى حافظة ويندوز بنظام FileDropList (CF_HDROP) ───
+function copyFileToWindowsClipboard(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return;
+  try {
+    const psScript = `Set-Clipboard -LiteralPath '${filePath.replace(/'/g, "''")}'`;
+    const b64 = Buffer.from(psScript, 'utf16le').toString('base64');
+    const child = spawn('powershell.exe', ['-NoProfile', '-EncodedCommand', b64], { windowsHide: true });
+    child.on('error', (err) => writeLog('WARN', 'تعذر وضع الملف في حافظة ويندوز:', err?.message));
+  } catch (err) {
+    writeLog('WARN', 'خطأ في تشغيل أمر وضع الملف بالحافظة:', err?.message);
+  }
+}
 
 // ─── إعداد نظام Logging في ملف userData ───
 let logFilePath = null;
@@ -181,8 +195,10 @@ if (!gotTheLock) {
       ) {
         return { action: 'allow' };
       }
-      if (url.startsWith('http://') || url.startsWith('https://')) {
-        shell.openExternal(url);
+      if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('whatsapp://')) {
+        shell.openExternal(url).catch((err) => {
+          writeLog('WARN', 'تعذر فتح الرابط الخارجي:', err?.message);
+        });
       }
       return { action: 'deny' };
     });
@@ -375,6 +391,21 @@ if (!gotTheLock) {
   ipcMain.handle('window-close', () => { if (mainWindow) mainWindow.close(); });
   ipcMain.handle('window-is-maximized', () => mainWindow ? mainWindow.isMaximized() : false);
 
+  // إعادة تركيز الكتابة للنافذة بعد window.confirm / window.prompt
+  // (مشكلة معروفة في Electron على Windows: بعد غلق الحوار تبقى الخانات غير قابلة للكتابة)
+  ipcMain.handle('refocus-window', (event) => {
+    try {
+      const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+      if (!win || win.isDestroyed()) return false;
+      win.blur();
+      win.focus();
+      win.webContents.focus();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  });
+
   ipcMain.handle('show-save-dialog', async (event, options) => {
     return dialog.showSaveDialog(mainWindow, options);
   });
@@ -433,11 +464,168 @@ if (!gotTheLock) {
     }
   });
 
+  // حفظ نسخة احتياطية أسبوعية تلقائياً على قرص الجهاز في مجلد Documents
+  ipcMain.handle('save-weekly-backup-file', async (event, data) => {
+    try {
+      const documentsDir = app.getPath('documents');
+      const backupDir = path.join(documentsDir, 'SIS_AL_AMEEN_Backups');
+      if (!fs.existsSync(backupDir)) {
+        fs.mkdirSync(backupDir, { recursive: true });
+      }
+
+      const dateStr = new Date().toISOString().split('T')[0];
+      const fileName = `نسخة_احتياطية_أسبوعية_${dateStr}.json`;
+      const filePath = path.join(backupDir, fileName);
+
+      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+      writeLog('INFO', `تم حفظ النسخة الاحتياطية الأسبوعية تلقائياً: ${filePath}`);
+
+      // تنظيف النسخ القديمة جداً والاحتفاظ بآخر 8 نسخ أسبوعية (شهرين)
+      try {
+        const files = fs.readdirSync(backupDir)
+          .filter(f => f.startsWith('نسخة_احتياطية_أسبوعية_') && f.endsWith('.json'))
+          .map(f => ({ name: f, path: path.join(backupDir, f), time: fs.statSync(path.join(backupDir, f)).mtime.getTime() }))
+          .sort((a, b) => b.time - a.time);
+
+        if (files.length > 8) {
+          files.slice(8).forEach(oldFile => {
+            try { fs.unlinkSync(oldFile.path); } catch (_) {}
+          });
+        }
+      } catch (cleanErr) {
+        writeLog('WARN', 'تعذر تنظيف النسخ الاحتياطية القديمة من القرص', cleanErr?.message);
+      }
+
+      return { success: true, filePath, fileName };
+    } catch (err) {
+      writeLog('ERROR', 'فشل حفظ النسخة الاحتياطية الأسبوعية على القرص', err?.message);
+      return { success: false, error: err.message };
+    }
+  });
+
+  // توليد ملف PDF للفاتورة وحفظه في مجلد التنزيلات وإظهاره في مستكشف ويندوز ونسخه للحافظة
+  ipcMain.handle('generate-invoice-pdf', async (event, { html, invoiceId, customerName }) => {
+    let pdfWin = null;
+    try {
+      writeLog('INFO', `بدء توليد ملف PDF للفاتورة #${invoiceId}`);
+      pdfWin = new BrowserWindow({
+        show: false,
+        width: 800,
+        height: 1200,
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true
+        }
+      });
+
+      await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      // انتظار تحميل الخطوط والتنسيقات
+      await new Promise(resolve => setTimeout(resolve, 600));
+
+      const pdfBuffer = await pdfWin.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        margins: {
+          top: 0.15,
+          bottom: 0.15,
+          left: 0.2,
+          right: 0.2
+        }
+      });
+
+      pdfWin.destroy();
+      pdfWin = null;
+
+      // مسار الحفظ في مجلد Downloads
+      const downloadsPath = app.getPath('downloads');
+      const cleanCustomer = (customerName || '').replace(/[^\w\u0600-\u06FF\s-]/g, '').trim();
+      const safeCustomer = cleanCustomer ? `_${cleanCustomer.replace(/\s+/g, '_')}` : '';
+      const fileName = `فاتورة_${invoiceId}${safeCustomer}.pdf`;
+      const filePath = path.join(downloadsPath, fileName);
+
+      fs.writeFileSync(filePath, pdfBuffer);
+      writeLog('INFO', `تم حفظ ملف PDF للفاتورة بنجاح: ${filePath}`);
+
+      // نسخ ملف الـ PDF كملف حقيقي في حافظة ويندوز ليتم لصقه بـ (Ctrl + V) في واتساب فوراً
+      copyFileToWindowsClipboard(filePath);
+
+      // إظهار الملف وتحديده فوراً في مجلد الويندوز ليسهل سحبه وإسقاطه في واتساب
+      try {
+        shell.showItemInFolder(filePath);
+      } catch (err) {
+        writeLog('WARN', 'تعذر إبراز الملف في المجلد', err?.message);
+      }
+
+      return {
+        success: true,
+        filePath,
+        fileName
+      };
+    } catch (error) {
+      if (pdfWin) {
+        try { pdfWin.destroy(); } catch (_) {}
+      }
+      writeLog('ERROR', 'فشل تحويل الفاتورة إلى PDF', error?.message);
+      return {
+        success: false,
+        error: error.message
+      };
+    }
+  });
+
+  // فتح تطبيق واتساب لاختيار المحادثة أو إرسال الفاتورة للعميل
+  ipcMain.handle('open-whatsapp', async (event, { phone, text, filePath } = {}) => {
+    // التأكد من نسخ ملف PDF إلى الحافظة إذا تم تمرير مساره
+    if (filePath && fs.existsSync(filePath)) {
+      copyFileToWindowsClipboard(filePath);
+    }
+
+    const cleanPhone = phone ? String(phone).replace(/[^\d+]/g, '') : '';
+    const encodedText = text ? encodeURIComponent(text) : '';
+
+    const params = [];
+    if (cleanPhone) params.push(`phone=${cleanPhone}`);
+    if (encodedText) params.push(`text=${encodedText}`);
+    const queryString = params.length > 0 ? `?${params.join('&')}` : '';
+
+    const desktopUrl = params.length > 0 ? `whatsapp://send${queryString}` : `whatsapp://`;
+    const webUrl = params.length > 0 ? `https://web.whatsapp.com/send${queryString}` : `https://web.whatsapp.com/`;
+
+    writeLog('INFO', `محاولة فتح تطبيق واتساب... (phone: ${cleanPhone || 'none'}, hasFile: ${!!filePath})`);
+
+    try {
+      await shell.openExternal(desktopUrl);
+      writeLog('INFO', 'تم فتح تطبيق واتساب لسطح المكتب بنجاح');
+      return { success: true, method: 'desktop' };
+    } catch (desktopErr) {
+      writeLog('WARN', 'تعذر فتح تطبيق واتساب لسطح المكتب (قد لا يكون مثبتاً):', desktopErr?.message);
+
+      // محاولة فتح واتساب ويب في المتصفح كبديل مباشر
+      try {
+        await shell.openExternal(webUrl);
+        writeLog('INFO', 'تم فتح واتساب ويب في المتصفح كبديل');
+        return { 
+          success: true, 
+          method: 'web', 
+          fallbackMessage: 'تطبيق واتساب لسطح المكتب غير مثبت، تم فتح واتساب ويب في المتصفح.' 
+        };
+      } catch (webErr) {
+        writeLog('ERROR', 'تعذر فتح المتصفح أيضاً:', webErr?.message);
+        return { 
+          success: false, 
+          error: 'تعذر فتح واتساب على هذا الجهاز.' 
+        };
+      }
+    }
+  });
+
   // منع إنشاء نوافذ جديدة من web-contents
   app.on('web-contents-created', (event, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith('http://') || url.startsWith('https://')) {
-        shell.openExternal(url);
+      if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('whatsapp://')) {
+        shell.openExternal(url).catch((err) => {
+          writeLog('WARN', 'تعذر فتح الرابط الخارجي من المحتويات:', err?.message);
+        });
       }
       return { action: 'deny' };
     });

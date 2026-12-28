@@ -40,45 +40,50 @@ export const processInvoiceEdit = (oldInvoice, newItems, options = {}) => {
   // 3. Compute Stock Changes
   const stockChanges = calculateStockChanges(oldInvoice.items, newItems);
 
-  // 4. Generate Return Entries (ONLY for items where diff < 0)
+  // 4. Generate Return Entries (ONLY when explicitly requested as a Return operation)
   const returnEntries = [];
-  for (const change of stockChanges) {
-    if (change.isReturn) {
-      const oldItem = (oldInvoice.items || []).find(i => String(i.id) === String(change.productId));
-      const newItem = newItems.find(i => String(i.id) === String(change.productId));
-      const itemObj = oldItem || newItem;
-      const itemDiscPct = Number(itemObj?.itemDiscount ?? itemObj?.discount ?? itemObj?.discountPercentage) || 0;
-      const grossUnitPrice = Number(itemObj?.price) || 0;
-      const netUnitPrice = (itemObj?.total && itemObj?.quantity)
-        ? (Number(itemObj.total) / Number(itemObj.quantity))
-        : safeMath.subtract(grossUnitPrice, safeMath.calculatePercentage(grossUnitPrice, itemDiscPct));
-      const refundAmount = safeMath.multiply(netUnitPrice, change.returnedQty);
+  if (options.generateReturns === true) {
+    for (const change of stockChanges) {
+      if (change.isReturn) {
+        const oldItem = (oldInvoice.items || []).find(i => String(i.id) === String(change.productId));
+        const newItem = newItems.find(i => String(i.id) === String(change.productId));
+        const itemObj = oldItem || newItem;
+        const itemDiscPct = Number(itemObj?.itemDiscount ?? itemObj?.discount ?? itemObj?.discountPercentage) || 0;
+        const grossUnitPrice = Number(itemObj?.price) || 0;
+        const netUnitPrice = (itemObj?.total && itemObj?.quantity)
+          ? (Number(itemObj.total) / Number(itemObj.quantity))
+          : safeMath.subtract(grossUnitPrice, safeMath.calculatePercentage(grossUnitPrice, itemDiscPct));
+        const refundAmount = safeMath.multiply(netUnitPrice, change.returnedQty);
 
-      const returnEntry = {
-        id: `RET_${Date.now()}_${change.productId}_${Math.random().toString(36).substr(2, 6)}`,
-        timestamp: new Date().toISOString(),
-        refInvoiceId: oldInvoice.id,
-        customer: oldInvoice.customer || { name: 'غير محدد', phone: '' },
-        item: {
-          id: change.productId,
-          name: itemObj?.name || 'منتج غير معروف',
-          quantity: change.returnedQty,
-          unitPrice: grossUnitPrice,
-          itemDiscount: itemDiscPct,
-          netUnitPrice
-        },
-        amount: refundAmount,
-        shiftId: currentShiftId
-      };
-      returnEntries.push(returnEntry);
+        const returnEntry = {
+          id: `RET_${Date.now()}_${change.productId}_${Math.random().toString(36).substr(2, 6)}`,
+          timestamp: new Date().toISOString(),
+          refInvoiceId: oldInvoice.id,
+          customer: oldInvoice.customer || { name: 'غير محدد', phone: '' },
+          item: {
+            id: change.productId,
+            name: itemObj?.name || 'منتج غير معروف',
+            quantity: change.returnedQty,
+            unitPrice: grossUnitPrice,
+            itemDiscount: itemDiscPct,
+            netUnitPrice
+          },
+          amount: refundAmount,
+          shiftId: currentShiftId
+        };
+        returnEntries.push(returnEntry);
+      }
     }
   }
 
   // 5. Recalculate Invoice Totals
+  const hasOptionsDiscount = options.discountAmount !== undefined || options.discountPercentage !== undefined;
   const discountInfo = {
-    type: oldInvoice.discountPercentage !== undefined && oldInvoice.discountPercentage !== 0 ? 'percentage' : 'fixed',
-    fixed: oldInvoice.discountAmount || 0,
-    percentage: oldInvoice.discountPercentage || 0
+    type: options.discountPercentage !== undefined 
+      ? 'percentage' 
+      : (options.discountAmount !== undefined ? 'fixed' : (oldInvoice.discountPercentage !== undefined && oldInvoice.discountPercentage !== 0 ? 'percentage' : 'fixed')),
+    fixed: options.discountAmount !== undefined ? Number(options.discountAmount) || 0 : (oldInvoice.discountAmount || 0),
+    percentage: options.discountPercentage !== undefined ? Number(options.discountPercentage) || 0 : (oldInvoice.discountPercentage || 0)
   };
   const taxInfo = {
     enabled: Boolean(oldInvoice.taxAmount),
@@ -97,6 +102,9 @@ export const processInvoiceEdit = (oldInvoice, newItems, options = {}) => {
   const currentVersion = Number(oldInvoice.version) || 1;
   const newVersion = currentVersion + 1;
 
+  const origReturnedTotal = Number(oldInvoice.returnedTotal || 0);
+  const netTotal = Math.max(0, safeMath.subtract(totals.total, origReturnedTotal));
+
   const updatedInvoice = {
     ...oldInvoice,
     items: totals.items,
@@ -104,6 +112,10 @@ export const processInvoiceEdit = (oldInvoice, newItems, options = {}) => {
     discountAmount: totals.discountAmount,
     taxAmount: totals.taxAmount,
     total: totals.total,
+    returnedTotal: origReturnedTotal,
+    netTotal: netTotal,
+    hasReturns: Boolean(oldInvoice.hasReturns || origReturnedTotal > 0),
+    returnInvoices: Array.isArray(oldInvoice.returnInvoices) ? oldInvoice.returnInvoices : [],
     version: newVersion,
     updated_at: new Date().toISOString()
   };
